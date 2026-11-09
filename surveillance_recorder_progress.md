@@ -1138,7 +1138,7 @@ Agent SSH access: key `~/.ssh/example_ssh_key` on the Mac (no passphrase, dedica
    - Otherwise a new event is created.
 3. Telegram photo is sent as before, with the time in local time and two links:
    - **Meraki Vision**: fixed video-wall link `https://vision.meraki.com/n/738027388935353508/video-walls/738027388935341244` (`MERAKI_VISION_URL` in `events.py`). It replaced the per-camera Dashboard link on 2026-11-09; no Meraki API key is used.
-   - **Local video (home)**: `http://PI_IP:8080/e/<event id>`.
+   - **Local video (home)**: `http://raspberry.local:8080/e/<event id>` (mDNS name; IP PI_IP).
    - If the snapshot download fails, the text message with links is still sent.
    - If Telegram fails, HTTP 500 is returned. Meraki was observed **not** to retry on 2026-11-09, so that notification is lost.
 4. `surveillance-archiver.service` extracts the clips once the window `[first alert −13 s, last alert +63 s]` (10 s before / 60 s after, plus 3 s padding each side) has completed segments in RAM, and at least 60 s after the last webhook so late alerts can still extend the event. **Only cameras whose own alert is part of the event are saved**: one clip if only one camera detected motion, both if both did within the same event. If no alert maps to a known camera, all cameras are saved. Segments are joined with the FFmpeg concat demuxer, stream copy, `+faststart` MP4. About 2.5 s of CPU time per event.
@@ -1188,7 +1188,7 @@ Measured size: a 2-camera event of about 140 s is about 59 MB (NV13 about 51 MB,
 2. **Meraki link**: now the fixed Vision video wall; it opens live video, not the event time.
 3. **Security**: the Frigate `config.yml` contains the MQTT password in plain text. Move it to an environment variable (`{FRIGATE_MQTT_PASSWORD}` + `.env`, mode 600) and rotate the password.
 4. Viewer has no login; anyone on the home LAN can watch clips. Add basic auth if needed.
-5. The Pi's IP `PI_IP` is hard-coded in the Telegram link; make sure it has a DHCP reservation.
+5. The Telegram link uses `raspberry.local` (mDNS via Avahi), so a DHCP reservation is optional. `recorder.local` was considered and not set up.
 6. Remaining reliability tests: camera unplugged, internet down, full reboot with the new services.
 7. Remove `/etc/sudoers.d/90-alik-agent` when the agent no longer needs sudo.
 

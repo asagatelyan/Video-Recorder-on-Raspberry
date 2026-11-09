@@ -23,7 +23,7 @@ TG_CONFIG = json.loads(
 BOT_TOKEN = TG_CONFIG["bot_token"]
 CHAT_ID = TG_CONFIG["chat_id"]
 
-VIEWER_BASE_URL = "http://PI_IP:8080"
+VIEWER_BASE_URL = "http://raspberry.local:8080"
 
 
 def telegram_request(method, fields, photo=None):
