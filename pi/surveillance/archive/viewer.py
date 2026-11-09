@@ -49,14 +49,16 @@ PAGE = """<!doctype html>
   <div class="meta">
     Triggered by: {{ triggers }}<br>
     Status: <span class="s-{{ event.status }}">{{ event.status }}</span><br>
-    <a href="{{ vision_url }}">Meraki Vision</a>
+    <a href="{{ vision_url }}">Meraki Vision video wall</a>
   </div>
   {% if event.status in ("pending", "extracting") %}
     <div class="notice">Video is still being saved. This page refreshes automatically.</div>
   {% endif %}
   {% for camera in cameras %}
     {% set clip = event.clips.get(camera) %}
-    <h2>{{ names[camera] }}</h2>
+    <h2>{{ names[camera] }}
+      {% if app_links.get(camera) %}&middot; <a href="{{ app_links[camera] }}">Open in Meraki app</a>{% endif %}
+    </h2>
     {% if clip and clip.file %}
       <video controls playsinline preload="metadata"
              src="/e/{{ event.id }}/{{ camera }}.mp4"></video>
@@ -96,6 +98,19 @@ def triggers_for(event):
             names.append(name)
 
     return ", ".join(names)
+
+
+def app_links_for(event):
+    links = {}
+
+    for alert in event["alerts"]:
+        camera = alert.get("camera")
+        link = events.meraki_app_link(alert.get("device_url"), alert["occurred_at"])
+
+        if camera and link and camera not in links:
+            links[camera] = link
+
+    return links
 
 
 @app.get("/")
@@ -141,6 +156,7 @@ def event_page(event_id):
         cameras=[c for c in CAMERAS if c in event["clips"]]
         or events.triggered_cameras(event),
         vision_url=events.MERAKI_VISION_URL,
+        app_links=app_links_for(event),
         local_time=local_text(parse_utc(event["first_occurred"])),
         triggers=triggers_for(event),
         refresh=event["status"] in ("pending", "extracting"),

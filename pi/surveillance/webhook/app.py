@@ -77,9 +77,16 @@ def send_motion_alert(payload, event_id=None):
     except ValueError:
         pass
 
-    links = [
-        f'<a href="{html.escape(events.MERAKI_VISION_URL)}">Meraki Vision</a>'
-    ]
+    app_link = events.meraki_app_link(
+        payload.get("deviceUrl"), payload.get("occurredAt")
+    )
+
+    if app_link:
+        links = [f'<a href="{html.escape(app_link)}">Meraki app (camera)</a>']
+    else:
+        links = [
+            f'<a href="{html.escape(events.MERAKI_VISION_URL)}">Meraki Vision</a>'
+        ]
 
     if event_id:
         viewer_url = f"{VIEWER_BASE_URL}/e/{event_id}"

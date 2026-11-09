@@ -13,7 +13,7 @@ The event id is the local time of the first alert, e.g. 20261109-114558.
 from contextlib import contextmanager
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
-from urllib.parse import urlencode
+from urllib.parse import urlencode, urlsplit, urlunsplit
 from urllib.request import Request, urlopen
 from zoneinfo import ZoneInfo
 import fcntl
@@ -40,6 +40,7 @@ CAMERA_BY_MAC = {
 MERAKI_VISION_URL = (
     "https://vision.meraki.com/n/738027388935353508/video-walls/738027388935341244"
 )
+MERAKI_LEAD_SECONDS = 10
 
 PRE_SECONDS = 60
 POST_SECONDS = 60
@@ -90,6 +91,38 @@ def camera_for(payload):
             return camera
 
     return None
+
+
+def meraki_app_link(device_url, occurred_at=None):
+    """Camera page at the event time; iOS opens it in the Meraki app.
+
+    The app claims */n/*/manage/nodes/new_list/* on nXXX.dashboard.meraki.com
+    (apple-app-site-association). nXXX.meraki.com only redirects there, and
+    iOS does not follow redirects for app links, so the host is rewritten.
+    """
+    parts = urlsplit(str(device_url or ""))
+    host = parts.hostname or ""
+
+    if (
+        parts.scheme != "https"
+        or not host.endswith(".meraki.com")
+        or "/manage/nodes/new_list/" not in parts.path
+    ):
+        return None
+
+    if not host.endswith(".dashboard.meraki.com"):
+        host = host.split(".")[0] + ".dashboard.meraki.com"
+
+    query = ""
+
+    if occurred_at:
+        try:
+            start = parse_utc(str(occurred_at)) - timedelta(seconds=MERAKI_LEAD_SECONDS)
+            query = f"timestamp={int(start.timestamp() * 1000)}"
+        except ValueError:
+            pass
+
+    return urlunsplit(("https", host, parts.path, query, ""))
 
 
 def require_storage():
@@ -211,6 +244,7 @@ def register_alert(payload, received_at=None):
         "camera": camera,
         "device_name": payload.get("deviceName"),
         "device_serial": payload.get("deviceSerial"),
+        "device_url": payload.get("deviceUrl"),
         "occurred_at": iso(occurred),
         "received_at": iso(received),
         "notified": False,
