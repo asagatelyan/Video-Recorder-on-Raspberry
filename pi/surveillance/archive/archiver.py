@@ -30,8 +30,10 @@ HEALTH_INTERVAL = 30
 
 RETAIN_DAYS = 90
 MIN_FREE_GB = 20
-CLEANUP_INTERVAL = 3600
+CRITICAL_FREE_GB = 3
+CLEANUP_INTERVAL = 600
 DISK_WARNING_REPEAT = 6 * 3600
+RAM_WARNING_PERCENT = 80
 
 running = True
 
@@ -268,6 +270,7 @@ class Health:
         self.storage_down = False
         self.last_disk_warning = 0.0
         self.last_cleanup = 0.0
+        self.ram_full = False
         self.started = time.time()
 
     def check_cameras(self):
@@ -313,33 +316,40 @@ class Health:
         self.storage_down = not mounted
         return mounted
 
-    def cleanup_archive(self):
+    def cleanup_archive(self, force=False):
+        """Ring buffer: drop events past retention, then oldest while space is low."""
         now = time.time()
 
-        if now - self.last_cleanup < CLEANUP_INTERVAL:
+        if not force and now - self.last_cleanup < CLEANUP_INTERVAL:
             return
 
         self.last_cleanup = now
-        today = datetime.now(LOCAL_TZ).date()
-        cutoff = today - timedelta(days=RETAIN_DAYS)
+        cutoff = datetime.now(LOCAL_TZ) - timedelta(days=RETAIN_DAYS)
+        removed = {"older than retention": 0, "low disk space": 0}
 
-        for day in events.day_dirs(newest_first=False):
+        for folder in events_oldest_first():
             try:
-                date = datetime.strptime("".join(day.parts[-3:]), "%Y%m%d").date()
+                started = datetime.strptime(folder.name[:15], "%Y%m%d-%H%M%S").replace(
+                    tzinfo=LOCAL_TZ
+                )
             except ValueError:
                 continue
 
-            too_old = date < cutoff
-            low_space = free_gb() < MIN_FREE_GB
-
-            if not (too_old or low_space) or date >= today:
+            if started < cutoff:
+                reason = "older than retention"
+            elif free_gb() < MIN_FREE_GB:
+                reason = "low disk space"
+            else:
                 break
 
-            with events.archive_lock():
-                shutil.rmtree(day)
+            if not remove_event(folder, protect_pending=reason == "low disk space"):
+                continue
 
-            reason = "older than retention" if too_old else "low disk space"
-            log(f"archive cleanup: removed {day} ({reason})")
+            removed[reason] += 1
+
+        for reason, count in removed.items():
+            if count:
+                log(f"archive cleanup: removed {count} event(s) ({reason})")
 
         free = free_gb()
 
@@ -349,6 +359,51 @@ class Health:
                 f"WARNING: only {free:.1f} GB free on the USB archive "
                 f"after cleanup (minimum {MIN_FREE_GB} GB)."
             )
+
+    def check_ram_buffer(self):
+        usage = shutil.disk_usage(BUFFER)
+        percent = 100 * usage.used / usage.total
+        full = percent > RAM_WARNING_PERCENT
+
+        if full and not self.ram_full:
+            log(f"RAM buffer {percent:.0f}% full")
+            notify(
+                f"WARNING: RAM buffer {BUFFER} is {percent:.0f}% full. "
+                "The recorder's cleanup may have stopped; check "
+                "surveillance-recorder."
+            )
+        elif not full and self.ram_full:
+            notify(f"OK: RAM buffer back to {percent:.0f}%.")
+
+        self.ram_full = full
+
+
+def events_oldest_first():
+    for day in events.day_dirs(newest_first=False):
+        for folder in sorted(day.iterdir()):
+            if events.EVENT_ID_RE.match(folder.name):
+                yield folder
+
+
+def remove_event(folder, protect_pending):
+    with events.archive_lock():
+        try:
+            status = events.load_event(folder.name)["status"]
+        except (OSError, ValueError, KeyError):
+            status = None
+
+        if status == "extracting" or (protect_pending and status == "pending"):
+            return False
+
+        shutil.rmtree(folder, ignore_errors=True)
+
+        for parent in (folder.parent, folder.parent.parent, folder.parent.parent.parent):
+            try:
+                parent.rmdir()
+            except OSError:
+                break
+
+    return True
 
 
 def free_gb():
@@ -377,12 +432,22 @@ def main():
             if time.time() - last_health >= HEALTH_INTERVAL:
                 last_health = time.time()
                 health.check_cameras()
+                health.check_ram_buffer()
 
                 if health.check_storage():
                     health.cleanup_archive()
 
             if not health.storage_down:
                 for event_id in claim_due_events(utc_now()):
+                    if free_gb() < MIN_FREE_GB:
+                        health.cleanup_archive(force=True)
+
+                    if free_gb() < CRITICAL_FREE_GB:
+                        fail_event(event_id, RuntimeError(
+                            f"USB archive full ({free_gb():.1f} GB free); clip not saved"
+                        ))
+                        continue
+
                     try:
                         process_event(event_id)
                     except Exception as error:

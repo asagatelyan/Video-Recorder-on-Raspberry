@@ -1235,6 +1235,21 @@ Remaining files on the Pi:
 /mnt/camera-storage/events/
 ```
 
+## 28. Storage overflow protection (2026-11-09)
+
+Measured: 229 GB USB drive with 216 GB free. 33 events used 1.4 GB (average 43 MB, maximum 71 MB), so the estimate is 3–6 GB per day. The RAM buffer `/run` is a 1.6 GB tmpfs at 15% (the recorder keeps 600 s per camera). The journal was 8 MB.
+
+The archiver (`archiver.py`) now treats the USB archive as a ring buffer:
+
+- Every 10 minutes it deletes whole events, oldest first. Events older than `RETAIN_DAYS = 90` are always deleted. Newer events are deleted while free space is under `MIN_FREE_GB = 20`, which can include today's events in an emergency.
+- Events in `extracting` are never deleted. Events in `pending` are not deleted for space. Empty day, month and year folders are removed.
+- Before each clip is saved, it runs the cleanup again if free space is under 20 GB. If free space is still under `CRITICAL_FREE_GB = 3`, the event is marked failed and a Telegram warning is sent instead of filling the drive.
+- If space stays under 20 GB after cleanup, a Telegram warning is sent at most every 6 hours.
+- If the RAM buffer goes over `RAM_WARNING_PERCENT = 80`, a Telegram warning is sent, and a recovery message follows when it drops back.
+- `pi/systemd/journald-50-surveillance.conf` is installed as `/etc/systemd/journald.conf.d/50-surveillance.conf` with `SystemMaxUse=200M` and `SystemKeepFree=2G`.
+
+Tested on the Pi with synthetic events and simulated low free space. The event past retention was deleted, along with its empty year folder. The oldest finished event was deleted for space. The pending event was kept. All 33 real events were untouched. The synthetic data was removed, and the archiver was restarted and is active.
+
 ---
 
 **End of current hand-off update.**
