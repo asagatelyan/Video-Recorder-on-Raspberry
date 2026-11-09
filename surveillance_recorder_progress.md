@@ -1096,4 +1096,101 @@ Keep the recorder separate until event extraction is independently tested. Never
 
 ---
 
+**End of 2026-11-08 hand-off update.**
+
+---
+
+# Session update — 2026-11-09 (authoritative current status)
+
+**Where this section conflicts with older sections, this section is authoritative.**
+
+## 19. Decisions
+
+- Meraki camera motion detection stays the only event trigger. Frigate is not used for detection or recording.
+- The custom RAM recorder stays. Only event clips are written to USB.
+- The local link opens a small LAN-only viewer on the Pi, not Frigate.
+- Precise timestamp calibration was dropped as a separate phase. Segments are selected by their UTC filename time with 3 s padding on each side; ±a few seconds is acceptable.
+
+## 20. Source code in this repository
+
+All Pi code is now versioned in this repo under `pi/` and deployed with `scp`:
+
+| Repo path | Pi path |
+|---|---|
+| `pi/surveillance/archive/events.py` | `~/surveillance/archive/events.py` (shared event logic) |
+| `pi/surveillance/archive/archiver.py` | `~/surveillance/archive/archiver.py` |
+| `pi/surveillance/archive/viewer.py` | `~/surveillance/archive/viewer.py` |
+| `pi/surveillance/webhook/app.py` | `~/surveillance/webhook/app.py` |
+| `pi/surveillance/recorder/recorder.py` | `~/surveillance/recorder/recorder.py` |
+| `pi/systemd/*.service` | `/etc/systemd/system/` |
+
+Backups of the pre-change files on the Pi: `app.py.bak-20261109`, `recorder.py.bak-20261109`.
+
+Agent SSH access: key `~/.ssh/example_ssh_key` on the Mac (no passphrase, dedicated to this Pi). Passwordless sudo for `alik` is enabled via `/etc/sudoers.d/90-alik-agent`; remove it when no longer needed.
+
+## 21. How an event is processed
+
+1. Meraki webhook → `app.py` validates the secret and ignores non-motion alerts (unchanged).
+2. `events.register_alert()` attaches the alert to an event on USB:
+   - **Duplicate** (same `alertId`, or same camera within 5 s) → counted, no second Telegram message.
+   - **Grouping**: an alert within 60 s of a still-pending event's first alert joins that event (e.g. NV13 and NV-23 triggering together → one event, one folder).
+   - Otherwise a new event is created.
+3. Telegram photo is sent as before, with the time in local time and two links:
+   - **Meraki Dashboard**: from the Meraki API `camera/videoLink` if `~/surveillance/webhook/.meraki_api_key` exists; otherwise the payload's `deviceUrl` plus `?timestamp=<ms>`. Opens 10 s before `occurredAt`.
+   - **Local video (home)**: `http://PI_IP:8080/e/<event id>`.
+   - If the snapshot download fails, the text message with links is still sent.
+   - If Telegram fails, HTTP 500 is returned. Meraki was observed **not** to retry on 2026-11-09, so that notification is lost.
+4. `surveillance-archiver.service` extracts the clips once the window `[first −63 s, last +63 s]` has completed segments in RAM, and at least 30 s after the last webhook so the other camera can join. Both cameras are always saved. Segments are joined with the FFmpeg concat demuxer, stream copy, `+faststart` MP4. About 2.5 s of CPU time per event.
+5. The status is `done`, `partial` (late start, early end, or gap > 10 s), or `failed`. Anything other than `done` sends a Telegram warning listing the problems.
+
+Archive layout:
+
+```text
+/mnt/camera-storage/events/YYYY/MM/DD/<YYYYMMDD-HHMMSS local>/
+    event.json   nv13.mp4   nm23.mp4
+```
+
+Measured size: a 2-camera event of about 140 s is about 59 MB (NV13 about 51 MB, NV-23 about 8 MB).
+
+## 22. Reliability features added
+
+| Feature | Detail |
+|---|---|
+| RAM retention | Increased 330 → 600 s so late webhooks (ngrok/internet blips) still find footage |
+| Buffer survives restarts | `RuntimeDirectoryPreserve=yes` added to the recorder unit (previously every restart wiped the buffer — verified fixed) |
+| Camera monitoring | Telegram warning if a camera has produced no new segment for 60 s, plus a recovery message; 60 s startup grace |
+| USB monitoring | Telegram warning if `/mnt/camera-storage` is not mounted; all writes refuse to run unless it is a real mount (fstab uses `nofail`) |
+| Archive retention | Hourly: delete days older than 90 days; delete oldest days while free space < 20 GB; Telegram warning if still low |
+| Interrupted extraction | Events left in `extracting` are re-queued when the archiver starts; crashes mark the event `failed` and warn |
+
+## 23. Services (all enabled)
+
+| Service | Purpose |
+|---|---|
+| `surveillance-recorder` | Two-camera RAM recorder |
+| `surveillance-webhook` | Meraki webhook + Telegram (127.0.0.1:5001, via ngrok) |
+| `surveillance-archiver` | Event extraction, health and disk monitoring |
+| `surveillance-viewer` | LAN viewer on port 8080 (gunicorn, not exposed through ngrok) |
+| `ngrok` | Public tunnel to port 5001 only |
+
+## 24. Test results 2026-11-09
+
+- Synthetic event (registered from Python against the live buffer): duplicate detection, cross-camera grouping and extraction all worked; clips of 138 s and 140 s decoded with 0 errors.
+- Viewer: index and event pages 200, HTTP range requests 206 (required by iPhone Safari), path-traversal attempt 404.
+- First real event `20261109-123909` (NV-23 + NV13 grouped): archived as **partial** because the deployment restarts wiped the buffer. This was the expected result, and it confirmed that partial footage is reported.
+- Observed webhook delay this time: 48 s and 91 s after `occurredAt`.
+- The old webhook log showed 22 earlier notification failures (16 timeouts, 4 network errors, 2 HTTP errors).
+
+## 25. Open items
+
+1. **Real end-to-end check by the user**: trigger motion, then confirm in Telegram that the photo arrives, both links work, and the local page plays both clips on the phone.
+2. **Meraki link**: verify the `deviceUrl?timestamp=` fallback opens the video at the right time. If not, create a read-only Meraki API key and store it in `~/surveillance/webhook/.meraki_api_key` (mode 600).
+3. **Security**: the Frigate `config.yml` contains the MQTT password in plain text. Move it to an environment variable (`{FRIGATE_MQTT_PASSWORD}` + `.env`, mode 600) and rotate the password.
+4. Viewer has no login; anyone on the home LAN can watch clips. Add basic auth if needed.
+5. The Pi's IP `PI_IP` is hard-coded in the Telegram link; make sure it has a DHCP reservation.
+6. Remaining reliability tests: camera unplugged, internet down, full reboot with the new services.
+7. Remove `/etc/sudoers.d/90-alik-agent` when the agent no longer needs sudo.
+
+---
+
 **End of current hand-off update.**

@@ -138,38 +138,51 @@ def send_motion_alert(payload, meraki_url=None, event_id=None):
     if links:
         caption += "\n" + " | ".join(links)
 
+    photo = None
+
     if image_url:
-        parts = urlsplit(image_url)
+        try:
+            photo = fetch_snapshot(image_url)
+        except Exception as error:
+            print(f"Snapshot unavailable: {type(error).__name__}")
+            caption += "\n(snapshot unavailable)"
 
-        if parts.scheme != "https" or not (parts.hostname or "").endswith(".amazonaws.com"):
-            raise ValueError("Unexpected snapshot URL")
-
-        req = Request(
-            image_url,
-            headers={"User-Agent": "RaspberryPi-Meraki-Webhook"}
-        )
-
-        with urlopen(req, timeout=20) as response:
-            content_type = response.headers.get("Content-Type", "")
-
-            if not content_type.startswith("image/"):
-                raise ValueError("Snapshot URL did not return an image")
-
-            image_data = response.read(8 * 1024 * 1024 + 1)
-
-        if len(image_data) > 8 * 1024 * 1024:
-            raise ValueError("Snapshot exceeds 8 MB")
-
+    if photo:
         telegram_request(
             "sendPhoto",
             {"chat_id": CHAT_ID, "caption": caption, "parse_mode": "HTML"},
-            (image_data, content_type)
+            photo
         )
     else:
         telegram_request(
             "sendMessage",
             {"chat_id": CHAT_ID, "text": caption, "parse_mode": "HTML"}
         )
+
+
+def fetch_snapshot(image_url):
+    parts = urlsplit(image_url)
+
+    if parts.scheme != "https" or not (parts.hostname or "").endswith(".amazonaws.com"):
+        raise ValueError("Unexpected snapshot URL")
+
+    req = Request(
+        image_url,
+        headers={"User-Agent": "RaspberryPi-Meraki-Webhook"}
+    )
+
+    with urlopen(req, timeout=20) as response:
+        content_type = response.headers.get("Content-Type", "")
+
+        if not content_type.startswith("image/"):
+            raise ValueError("Snapshot URL did not return an image")
+
+        image_data = response.read(8 * 1024 * 1024 + 1)
+
+    if len(image_data) > 8 * 1024 * 1024:
+        raise ValueError("Snapshot exceeds 8 MB")
+
+    return image_data, content_type
 
 
 @app.route("/health", methods=["GET"])
@@ -219,7 +232,7 @@ def meraki_webhook():
         send_motion_alert(payload, meraki_url, event_id)
         print(f"Telegram motion notification sent: {device}")
     except Exception as error:
-        print(f"Motion notification failed: {type(error).__name__}")
+        print(f"Motion notification failed (Telegram): {type(error).__name__}")
         return jsonify({"error": "Notification failed"}), 500
 
     if registered:
