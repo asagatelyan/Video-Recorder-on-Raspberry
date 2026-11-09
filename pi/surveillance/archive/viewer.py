@@ -48,18 +48,15 @@ PAGE = """<!doctype html>
   <h1>{{ local_time }}</h1>
   <div class="meta">
     Triggered by: {{ triggers }}<br>
-    Status: <span class="s-{{ event.status }}">{{ event.status }}</span>
-    {% for alert in event.alerts if alert.meraki_url %}
-      {% if loop.first %}<br>Meraki Dashboard:{% endif %}
-      <a href="{{ alert.meraki_url }}">{{ names.get(alert.camera, alert.device_name) }}</a>
-    {% endfor %}
+    Status: <span class="s-{{ event.status }}">{{ event.status }}</span><br>
+    <a href="{{ vision_url }}">Meraki Vision</a>
   </div>
   {% if event.status in ("pending", "extracting") %}
     <div class="notice">Video is still being saved. This page refreshes automatically.</div>
   {% endif %}
-  {% for camera, name in names.items() %}
+  {% for camera in cameras %}
     {% set clip = event.clips.get(camera) %}
-    <h2>{{ name }}</h2>
+    <h2>{{ names[camera] }}</h2>
     {% if clip and clip.file %}
       <video controls playsinline preload="metadata"
              src="/e/{{ event.id }}/{{ camera }}.mp4"></video>
@@ -141,6 +138,9 @@ def event_page(event_id):
         title=f"Event {event_id}",
         event=event,
         names=CAMERAS,
+        cameras=[c for c in CAMERAS if c in event["clips"]]
+        or events.triggered_cameras(event),
+        vision_url=events.MERAKI_VISION_URL,
         local_time=local_text(parse_utc(event["first_occurred"])),
         triggers=triggers_for(event),
         refresh=event["status"] in ("pending", "extracting"),

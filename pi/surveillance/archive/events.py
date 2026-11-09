@@ -37,6 +37,10 @@ CAMERA_BY_MAC = {
     "6c:ef:bd:d2:b2:4d": "nm23",
 }
 
+MERAKI_VISION_URL = (
+    "https://vision.meraki.com/n/738027388935353508/video-walls/738027388935341244"
+)
+
 PRE_SECONDS = 60
 POST_SECONDS = 60
 PAD_SECONDS = 3
@@ -268,16 +272,20 @@ def register_alert(payload, received_at=None):
         }
 
 
-def mark_notified(event_id, alert_index, meraki_url=None):
+def mark_notified(event_id, alert_index):
     with archive_lock():
         event = load_event(event_id)
-        alert = event["alerts"][alert_index]
-        alert["notified"] = True
-
-        if meraki_url:
-            alert["meraki_url"] = meraki_url
-
+        event["alerts"][alert_index]["notified"] = True
         save_event(event)
+
+
+def triggered_cameras(event):
+    """Cameras whose own motion alert is part of the event.
+
+    Falls back to all cameras if no alert could be mapped to a known camera.
+    """
+    involved = {alert.get("camera") for alert in event["alerts"]}
+    return [camera for camera in CAMERAS if camera in involved] or list(CAMERAS)
 
 
 def telegram_text(text):

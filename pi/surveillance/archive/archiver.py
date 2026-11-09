@@ -156,12 +156,12 @@ def extract_camera(camera, window_start, window_end, folder):
     }
 
 
-def footage_ready(window_end, now):
+def footage_ready(cameras, window_end, now):
     """True once every camera has a completed segment past the window."""
     if now > window_end + timedelta(seconds=READY_WAIT_SECONDS):
         return True
 
-    for camera in CAMERAS:
+    for camera in cameras:
         segments = completed_segments(camera)
 
         if not segments or segments[-1][1] < window_end:
@@ -181,7 +181,9 @@ def claim_due_events(now):
             if now < parse_utc(event["extract_after"]):
                 continue
 
-            if not footage_ready(parse_utc(event["window_end"]), now):
+            cameras = events.triggered_cameras(event)
+
+            if not footage_ready(cameras, parse_utc(event["window_end"]), now):
                 continue
 
             event["status"] = "extracting"
@@ -199,7 +201,7 @@ def process_event(event_id):
 
     clips = {
         camera: extract_camera(camera, window_start, window_end, folder)
-        for camera in CAMERAS
+        for camera in events.triggered_cameras(event)
     }
 
     states = {clip["status"] for clip in clips.values()}

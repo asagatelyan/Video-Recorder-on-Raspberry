@@ -1136,11 +1136,11 @@ Agent SSH access: key `~/.ssh/example_ssh_key` on the Mac (no passphrase, dedica
    - **Grouping**: an alert within 60 s of a still-pending event's first alert joins that event (e.g. NV13 and NV-23 triggering together → one event, one folder).
    - Otherwise a new event is created.
 3. Telegram photo is sent as before, with the time in local time and two links:
-   - **Meraki Dashboard**: from the Meraki API `camera/videoLink` if `~/surveillance/webhook/.meraki_api_key` exists; otherwise the payload's `deviceUrl` plus `?timestamp=<ms>`. Opens 10 s before `occurredAt`.
+   - **Meraki Vision**: fixed video-wall link `https://vision.meraki.com/n/738027388935353508/video-walls/738027388935341244` (`MERAKI_VISION_URL` in `events.py`). It replaced the per-camera Dashboard link on 2026-11-09; no Meraki API key is used.
    - **Local video (home)**: `http://PI_IP:8080/e/<event id>`.
    - If the snapshot download fails, the text message with links is still sent.
    - If Telegram fails, HTTP 500 is returned. Meraki was observed **not** to retry on 2026-11-09, so that notification is lost.
-4. `surveillance-archiver.service` extracts the clips once the window `[first −63 s, last +63 s]` has completed segments in RAM, and at least 30 s after the last webhook so the other camera can join. Both cameras are always saved. Segments are joined with the FFmpeg concat demuxer, stream copy, `+faststart` MP4. About 2.5 s of CPU time per event.
+4. `surveillance-archiver.service` extracts the clips once the window `[first −63 s, last +63 s]` has completed segments in RAM, and at least 30 s after the last webhook so the other camera can join. **Only cameras whose own alert is part of the event are saved**: one clip if only one camera detected motion, both if both did within the 60 s grouping window. If no alert maps to a known camera, all cameras are saved. Segments are joined with the FFmpeg concat demuxer, stream copy, `+faststart` MP4. About 2.5 s of CPU time per event.
 5. The status is `done`, `partial` (late start, early end, or gap > 10 s), or `failed`. Anything other than `done` sends a Telegram warning listing the problems.
 
 Archive layout:
@@ -1184,7 +1184,7 @@ Measured size: a 2-camera event of about 140 s is about 59 MB (NV13 about 51 MB,
 ## 25. Open items
 
 1. **Real end-to-end check by the user**: trigger motion, then confirm in Telegram that the photo arrives, both links work, and the local page plays both clips on the phone.
-2. **Meraki link**: verify the `deviceUrl?timestamp=` fallback opens the video at the right time. If not, create a read-only Meraki API key and store it in `~/surveillance/webhook/.meraki_api_key` (mode 600).
+2. **Meraki link**: now the fixed Vision video wall; it opens live video, not the event time.
 3. **Security**: the Frigate `config.yml` contains the MQTT password in plain text. Move it to an environment variable (`{FRIGATE_MQTT_PASSWORD}` + `.env`, mode 600) and rotate the password.
 4. Viewer has no login; anyone on the home LAN can watch clips. Add basic auth if needed.
 5. The Pi's IP `PI_IP` is hard-coded in the Telegram link; make sure it has a DHCP reservation.
