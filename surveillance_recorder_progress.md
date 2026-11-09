@@ -1187,7 +1187,7 @@ Measured size: a 2-camera event of about 140 s is about 59 MB (NV13 about 51 MB,
 1. **Real end-to-end check by the user**: trigger motion, then confirm in Telegram that the photo arrives, both links work, and the local page plays both clips on the phone.
 2. **Meraki link**: solved (see section 21). Meraki sends no motion end time; `alertData` keys are imageEnabled, imageUrl, imagerId, isMotionRecapSupported, motionDetectorAllowsRecap, motionRecapEnabled, timestamp.
 3. **Security**: the Frigate `config.yml` contains the MQTT password in plain text. Move it to an environment variable (`{FRIGATE_MQTT_PASSWORD}` + `.env`, mode 600) and rotate the password.
-4. Viewer has no login; anyone on the home LAN can watch clips. Add basic auth if needed.
+4. Viewer login: done 2026-11-09. Every request needs HTTP Basic auth (user `alik`). Only a salted scrypt hash is stored, in `~/surveillance/archive/.viewer_auth.json` (mode 600, not in git). Failed logins are delayed 1 s. Change the password on the Pi with `~/surveillance/webhook/.venv/bin/python ~/surveillance/archive/set_viewer_password.py`; the viewer picks it up without a restart. The current password is reused from the old MQTT config and was shared in chat, so it should be changed. Basic auth over plain HTTP is readable by anyone on the home Wi-Fi who captures traffic.
 5. The Telegram link uses `raspberry.local` (mDNS via Avahi), so a DHCP reservation is optional. `recorder.local` was considered and not set up.
 6. Remaining reliability tests: camera unplugged, internet down, full reboot with the new services.
 7. Remove `/etc/sudoers.d/90-alik-agent` when the agent no longer needs sudo.

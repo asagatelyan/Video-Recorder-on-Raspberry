@@ -1,0 +1,4 @@
+.viewer_auth.json
+.webhook_secret
+telegram_config.json
+__pycache__/

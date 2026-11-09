@@ -1,12 +1,20 @@
 """LAN-only web page for watching archived event clips.
 
 Served on port 8080. It is not reachable through ngrok, which only
-forwards the webhook port.
+forwards the webhook port. Every request requires HTTP Basic login
+against the hashed credentials in .viewer_auth.json
+(created with set_viewer_password.py).
 """
 
 from datetime import timedelta
+from pathlib import Path
+import hashlib
+import hmac
+import json
+import time
 
-from flask import Flask, abort, render_template_string, send_file
+from flask import Flask, Response, abort, render_template_string, request, send_file
+from werkzeug.security import check_password_hash
 
 import events
 from events import CAMERAS, local_text, parse_utc, utc_now
@@ -15,6 +23,60 @@ app = Flask(__name__)
 
 LIST_DAYS = 14
 LIST_LIMIT = 300
+
+AUTH_FILE = Path(__file__).with_name(".viewer_auth.json")
+FAILED_LOGIN_DELAY = 1.0
+
+_verified = {"mtime": None, "digests": set()}
+
+
+def _login_ok():
+    auth = request.authorization
+
+    if not auth or auth.type != "basic":
+        return False
+
+    try:
+        mtime = AUTH_FILE.stat().st_mtime_ns
+        credentials = json.loads(AUTH_FILE.read_text())
+    except (OSError, ValueError):
+        return False
+
+    if _verified["mtime"] != mtime:
+        _verified["mtime"] = mtime
+        _verified["digests"] = set()
+
+    # Video players send many range requests; avoid re-running scrypt for each.
+    digest = hashlib.sha256(
+        f"{auth.username}\0{auth.password}".encode()
+    ).hexdigest()
+
+    if digest in _verified["digests"]:
+        return True
+
+    valid = hmac.compare_digest(
+        str(auth.username or ""), str(credentials.get("user", ""))
+    ) and check_password_hash(credentials.get("hash", ""), auth.password or "")
+
+    if valid:
+        _verified["digests"].add(digest)
+
+    return valid
+
+
+@app.before_request
+def require_login():
+    if _login_ok():
+        return None
+
+    if request.authorization:
+        time.sleep(FAILED_LOGIN_DELAY)
+
+    return Response(
+        "Login required",
+        401,
+        {"WWW-Authenticate": 'Basic realm="Motion events", charset="UTF-8"'},
+    )
 
 PAGE = """<!doctype html>
 <html lang="en">
