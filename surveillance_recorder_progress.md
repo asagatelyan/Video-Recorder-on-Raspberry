@@ -1191,6 +1191,26 @@ Measured size: a 2-camera event of about 140 s is about 59 MB (NV13 about 51 MB,
 6. Remaining reliability tests: camera unplugged, internet down, full reboot with the new services.
 7. Remove `/etc/sudoers.d/90-alik-agent` when the agent no longer needs sudo.
 
+## 26. Frigate and MQTT stopped (2026-11-09)
+
+- The cameras support only one RTSP client each, so Frigate cannot record alongside the RAM recorder. Decision: keep the custom solution.
+- Frigate and Mosquitto are not used by any component. Mosquitto port 1883 was never published outside Docker.
+- Both containers were stopped and set to `--restart=no`, so they stay stopped after a reboot. Port 8971 is closed. Nothing was deleted yet.
+- Docker stays installed but idle.
+- Item 3 above (MQTT password in Frigate `config.yml`) is no longer an active risk while Frigate is unused. The file still exists, so delete it together with the rest when cleaning up. Rotate the password wherever else it may be reused.
+
+Later full removal, if wanted:
+
+```bash
+docker rm frigate mosquitto
+docker network rm surveillance-net
+docker image rm ghcr.io/blakeblackshear/frigate:stable eclipse-mosquitto:2
+rm -r ~/surveillance/frigate ~/surveillance/mosquitto ~/surveillance/docker-compose.yml
+sudo rm -r /mnt/camera-storage/frigate
+```
+
+To restart them instead: `docker start mosquitto frigate`.
+
 ---
 
 **End of current hand-off update.**
