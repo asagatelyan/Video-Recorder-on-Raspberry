@@ -1133,14 +1133,15 @@ Agent SSH access: key `~/.ssh/example_ssh_key` on the Mac (no passphrase, dedica
 1. Meraki webhook → `app.py` validates the secret and ignores non-motion alerts (unchanged).
 2. `events.register_alert()` attaches the alert to an event on USB:
    - **Duplicate** (same `alertId`, or same camera within 5 s) → counted, no second Telegram message.
-   - **Grouping**: an alert within 60 s of a still-pending event's first alert joins that event (e.g. NV13 and NV-23 triggering together → one event, one folder).
+   - **Grouping / extension** (since 2026-11-09 14:50): an alert from either camera joins a still-pending event if it occurs no later than 60 s after the event's last alert (continuing motion extends the clip), or up to 70 s before its first alert (out-of-order delivery). An event's alerts may span at most 300 s, to stay inside the 600 s RAM buffer. Otherwise a new event is created.
+   - Meraki sends no "motion ended" webhook, so "motion finished" means the last motion alert in the event. Each alert stores `alert_data_keys` (field names only) to check whether Meraki ever includes a duration or end time.
    - Otherwise a new event is created.
 3. Telegram photo is sent as before, with the time in local time and two links:
    - **Meraki Vision**: fixed video-wall link `https://vision.meraki.com/n/738027388935353508/video-walls/738027388935341244` (`MERAKI_VISION_URL` in `events.py`). It replaced the per-camera Dashboard link on 2026-11-09; no Meraki API key is used.
    - **Local video (home)**: `http://PI_IP:8080/e/<event id>`.
    - If the snapshot download fails, the text message with links is still sent.
    - If Telegram fails, HTTP 500 is returned. Meraki was observed **not** to retry on 2026-11-09, so that notification is lost.
-4. `surveillance-archiver.service` extracts the clips once the window `[first −63 s, last +63 s]` has completed segments in RAM, and at least 30 s after the last webhook so the other camera can join. **Only cameras whose own alert is part of the event are saved**: one clip if only one camera detected motion, both if both did within the 60 s grouping window. If no alert maps to a known camera, all cameras are saved. Segments are joined with the FFmpeg concat demuxer, stream copy, `+faststart` MP4. About 2.5 s of CPU time per event.
+4. `surveillance-archiver.service` extracts the clips once the window `[first alert −13 s, last alert +63 s]` (10 s before / 60 s after, plus 3 s padding each side) has completed segments in RAM, and at least 60 s after the last webhook so late alerts can still extend the event. **Only cameras whose own alert is part of the event are saved**: one clip if only one camera detected motion, both if both did within the same event. If no alert maps to a known camera, all cameras are saved. Segments are joined with the FFmpeg concat demuxer, stream copy, `+faststart` MP4. About 2.5 s of CPU time per event.
 5. The status is `done`, `partial` (late start, early end, or gap > 10 s), or `failed`. Anything other than `done` sends a Telegram warning listing the problems.
 
 Archive layout:

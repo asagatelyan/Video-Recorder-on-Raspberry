@@ -42,12 +42,12 @@ MERAKI_VISION_URL = (
 )
 MERAKI_LEAD_SECONDS = 10
 
-PRE_SECONDS = 60
+PRE_SECONDS = 10
 POST_SECONDS = 60
 PAD_SECONDS = 3
-GROUP_SECONDS = 60
+MAX_EVENT_SECONDS = 300
 DUPLICATE_SECONDS = 5
-SETTLE_SECONDS = 30
+SETTLE_SECONDS = 60
 
 EVENT_ID_RE = re.compile(r"^\d{8}-\d{6}(-\d{1,2})?$")
 
@@ -245,6 +245,7 @@ def register_alert(payload, received_at=None):
         "device_name": payload.get("deviceName"),
         "device_serial": payload.get("deviceSerial"),
         "device_url": payload.get("deviceUrl"),
+        "alert_data_keys": sorted((payload.get("alertData") or {}).keys()),
         "occurred_at": iso(occurred),
         "received_at": iso(received),
         "notified": False,
@@ -275,9 +276,17 @@ def register_alert(payload, received_at=None):
             if event["status"] != "pending":
                 continue
 
-            offset = (occurred - parse_utc(event["first_occurred"])).total_seconds()
+            first = parse_utc(event["first_occurred"])
+            last = parse_utc(event["last_occurred"])
+            before_first = (first - occurred).total_seconds()
+            after_last = (occurred - last).total_seconds()
+            span = (max(last, occurred) - min(first, occurred)).total_seconds()
 
-            if -GROUP_SECONDS <= offset <= GROUP_SECONDS:
+            if (
+                before_first <= PRE_SECONDS + POST_SECONDS
+                and after_last <= POST_SECONDS
+                and span <= MAX_EVENT_SECONDS
+            ):
                 event["alerts"].append(alert)
                 update_window(event)
                 save_event(event)
