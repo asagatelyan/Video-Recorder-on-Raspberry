@@ -1213,6 +1213,28 @@ sudo rm -r /mnt/camera-storage/frigate
 
 To restart them instead: `docker start mosquitto frigate`.
 
+## 27. Docker, Frigate and MQTT removed (2026-11-09, supersedes section 26 and section 6)
+
+Removed completely from the Pi:
+
+- Containers `frigate`, `mosquitto` and two `hello-world` test containers; all images; the `surveillance-net` network.
+- Packages `docker-ce`, `docker-ce-cli`, `docker-ce-rootless-extras`, `containerd.io`, `docker-buildx-plugin` and `docker-compose-plugin`, plus `/var/lib/docker`, `/var/lib/containerd`, `/etc/docker`, the Docker apt source and keyring, and the `docker` group. Project files were moved from group `docker` to `alik` first.
+- `~/surveillance/frigate` (including the config with the plain-text MQTT password), `~/surveillance/mosquitto`, `docker-compose.yml`, `/mnt/camera-storage/frigate` and the empty `/mnt/camera-storage/backups`.
+- Test leftovers `recorder-test.log`/`.pid`, the `*.bak-20261109` backups (those versions are in git), `get_chat_id.py` and `setup_telegram.py`. `test_telegram.py` was kept; it contains no hard-coded token.
+
+About 6.7 GB was freed on the SD card (14 GB → 7.1 GB used). Recorder, webhook, archiver, viewer and ngrok were verified still running.
+
+Raspberry Pi OS services (desktop/lightdm, wayvnc, CUPS, Bluetooth, rpcbind/NFS) were deliberately left enabled at the user's choice.
+
+Remaining files on the Pi:
+
+```text
+~/surveillance/recorder/recorder.py
+~/surveillance/webhook/{app.py, test_telegram.py, telegram_config.json, .webhook_secret, .venv/}
+~/surveillance/archive/{events.py, archiver.py, viewer.py, set_viewer_password.py, .viewer_auth.json, .viewer_session_key}
+/mnt/camera-storage/events/
+```
+
 ---
 
 **End of current hand-off update.**
