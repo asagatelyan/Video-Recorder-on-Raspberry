@@ -11,6 +11,7 @@ WorkingDirectory=/home/alik/surveillance/recorder
 
 RuntimeDirectory=surveillance-buffer
 RuntimeDirectoryMode=0750
+RuntimeDirectoryPreserve=yes
 
 ExecStart=/usr/bin/python3 -u /home/alik/surveillance/recorder/recorder.py
 

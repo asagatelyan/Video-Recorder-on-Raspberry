@@ -8,7 +8,7 @@ import subprocess
 import time
 
 BUFFER = Path("/run/surveillance-buffer")
-RETENTION = 330
+RETENTION = 600
 CHECK_INTERVAL = 5
 STALL_TIMEOUT = 35
 RESTART_DELAY = 5

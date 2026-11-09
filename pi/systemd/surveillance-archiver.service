@@ -1,0 +1,25 @@
+[Unit]
+Description=Motion Event Video Archiver
+After=surveillance-recorder.service network-online.target
+Wants=network-online.target
+RequiresMountsFor=/mnt/camera-storage
+
+[Service]
+Type=simple
+User=alik
+Group=alik
+WorkingDirectory=/home/alik/surveillance/archive
+
+ExecStart=/usr/bin/python3 -u /home/alik/surveillance/archive/archiver.py
+
+Restart=always
+RestartSec=5
+
+KillSignal=SIGTERM
+TimeoutStopSec=60
+
+NoNewPrivileges=true
+PrivateTmp=true
+
+[Install]
+WantedBy=multi-user.target

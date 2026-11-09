@@ -1,0 +1,22 @@
+[Unit]
+Description=Motion Event Viewer (LAN only)
+After=network-online.target
+Wants=network-online.target
+RequiresMountsFor=/mnt/camera-storage
+
+[Service]
+Type=simple
+User=alik
+Group=alik
+WorkingDirectory=/home/alik/surveillance/archive
+
+ExecStart=/home/alik/surveillance/webhook/.venv/bin/gunicorn --workers 1 --threads 8 --bind 0.0.0.0:8080 viewer:app
+
+Restart=always
+RestartSec=5
+
+NoNewPrivileges=true
+PrivateTmp=true
+
+[Install]
+WantedBy=multi-user.target
