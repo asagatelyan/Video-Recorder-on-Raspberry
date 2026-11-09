@@ -1,6 +1,6 @@
 # Raspberry Pi Surveillance Recorder --- Project Progress
 
-**Last updated:** 2026-11-07\
+**Last updated:** 2026-11-09 (sections 19–28 are the current status and override older sections)\
 **Host:** `videorecorder`\
 **Linux user:** `alik`\
 **Platform:** Raspberry Pi 5, 8 GB RAM, Debian GNU/Linux 13 (Trixie),
@@ -1120,11 +1120,15 @@ All Pi code is now versioned in this repo under `pi/` and deployed with `scp`:
 | `pi/surveillance/archive/events.py` | `~/surveillance/archive/events.py` (shared event logic) |
 | `pi/surveillance/archive/archiver.py` | `~/surveillance/archive/archiver.py` |
 | `pi/surveillance/archive/viewer.py` | `~/surveillance/archive/viewer.py` |
+| `pi/surveillance/archive/set_viewer_password.py` | `~/surveillance/archive/set_viewer_password.py` |
 | `pi/surveillance/webhook/app.py` | `~/surveillance/webhook/app.py` |
 | `pi/surveillance/recorder/recorder.py` | `~/surveillance/recorder/recorder.py` |
 | `pi/systemd/*.service` | `/etc/systemd/system/` |
+| `pi/systemd/journald-50-surveillance.conf` | `/etc/systemd/journald.conf.d/50-surveillance.conf` |
 
-Backups of the pre-change files on the Pi: `app.py.bak-20261109`, `recorder.py.bak-20261109`.
+The earlier `*.bak-20261109` backups on the Pi were deleted (section 27); the previous versions are in git history.
+
+Deploy pattern: `scp` the file to `/tmp` on the Pi, check it with `~/surveillance/webhook/.venv/bin/python -m py_compile`, copy it into place, then `sudo systemctl restart <service>` and check the journal.
 
 Agent SSH access: key `~/.ssh/example_ssh_key` on the Mac (no passphrase, dedicated to this Pi). Passwordless sudo for `alik` is enabled via `/etc/sudoers.d/90-alik-agent`; remove it when no longer needed.
 
@@ -1138,7 +1142,7 @@ Agent SSH access: key `~/.ssh/example_ssh_key` on the Mac (no passphrase, dedica
    - Otherwise a new event is created.
 3. Telegram photo is sent as before, with the time in local time and two links:
    - **Meraki app (camera)**: `https://dashboard.meraki.com<path from deviceUrl>?timestamp=<occurredAt − 10 s, ms>`. Verified on iOS 2026-11-09: opens the Meraki app on the triggering camera at the event time. The shard host from `deviceUrl` (`n311.dashboard.meraki.com`) and `account.meraki.com` only open the website. Fallback when `deviceUrl` is missing: the Vision video wall link (`MERAKI_VISION_URL`), which does not show video on the phone.
-   - **Local video (home)**: `http://raspberry.local:8080/e/<event id>` (mDNS name; IP PI_IP).
+   - **Local video (home)**: `http://raspberry.local:8080/e/<event id>` (mDNS name via Avahi; currently Wi-Fi IP PI_IP, earlier Ethernet PI_IP).
    - If the snapshot download fails, the text message with links is still sent.
    - If Telegram fails, HTTP 500 is returned. Meraki was observed **not** to retry on 2026-11-09, so that notification is lost.
 4. `surveillance-archiver.service` extracts the clips once the window `[first alert −13 s, last alert +63 s]` (10 s before / 60 s after, plus 3 s padding each side) has completed segments in RAM, and at least 60 s after the last webhook so late alerts can still extend the event. **Only cameras whose own alert is part of the event are saved**: one clip if only one camera detected motion, both if both did within the same event. If no alert maps to a known camera, all cameras are saved. Segments are joined with the FFmpeg concat demuxer, stream copy, `+faststart` MP4. About 2.5 s of CPU time per event.
@@ -1153,6 +1157,12 @@ Archive layout:
 
 Measured size: a 2-camera event of about 140 s is about 59 MB (NV13 about 51 MB, NV-23 about 8 MB).
 
+Viewer (`viewer.py`, port 8080, login required):
+
+- `/` lists the events of the last 14 days, newest first.
+- `/e/<event id>` shows the event time, status and alerts. It plays only the cameras that have a clip or triggered the event, each with its own "Open in Meraki app" link. The Vision video wall link was removed from this page.
+- `/e/<event id>/<camera>.mp4` serves the clip with HTTP range support (needed by iPhone Safari).
+
 ## 22. Reliability features added
 
 | Feature | Detail |
@@ -1161,7 +1171,7 @@ Measured size: a 2-camera event of about 140 s is about 59 MB (NV13 about 51 MB,
 | Buffer survives restarts | `RuntimeDirectoryPreserve=yes` added to the recorder unit (previously every restart wiped the buffer — verified fixed) |
 | Camera monitoring | Telegram warning if a camera has produced no new segment for 60 s, plus a recovery message; 60 s startup grace |
 | USB monitoring | Telegram warning if `/mnt/camera-storage` is not mounted; all writes refuse to run unless it is a real mount (fstab uses `nofail`) |
-| Archive retention | Hourly: delete days older than 90 days; delete oldest days while free space < 20 GB; Telegram warning if still low |
+| Archive retention | Every 10 min, event by event, oldest first: 90-day retention, 20 GB free-space floor, 3 GB guard before each save, RAM buffer warning, journald capped. See section 28 |
 | Clock at boot | The Pi has no RTC battery and boots with a stale clock; NTP corrected it ~4–5 min forward about 1 min after boot (seen 2026-11-09), which mis-named early segments and caused a false camera warning. The recorder unit now has an `ExecStartPre` that waits up to 120 s for `NTPSynchronized=yes` (records anyway without internet). Verified by reboot: the recorder started 20 s after boot, right after NTP sync |
 | Interrupted extraction | Events left in `extracting` are re-queued when the archiver starts; crashes mark the event `failed` and warn |
 
@@ -1185,9 +1195,9 @@ Measured size: a 2-camera event of about 140 s is about 59 MB (NV13 about 51 MB,
 
 ## 25. Open items
 
-1. **Real end-to-end check by the user**: trigger motion, then confirm in Telegram that the photo arrives, both links work, and the local page plays both clips on the phone.
+1. **Real end-to-end check by the user**: trigger motion, then confirm in Telegram that the photo arrives, both links work, and the local page plays the triggering camera's clip on the phone.
 2. **Meraki link**: solved (see section 21). Meraki sends no motion end time; `alertData` keys are imageEnabled, imageUrl, imagerId, isMotionRecapSupported, motionDetectorAllowsRecap, motionRecapEnabled, timestamp.
-3. **Security**: the Frigate `config.yml` contains the MQTT password in plain text. Move it to an environment variable (`{FRIGATE_MQTT_PASSWORD}` + `.env`, mode 600) and rotate the password.
+3. **Security**: closed. The Frigate `config.yml` with the plain-text MQTT password was deleted together with Frigate (section 27). That password is still reused as the viewer password (item 4), so change it there.
 4. Viewer login: done 2026-11-09, as a **form login with a session cookie** (30 days, HttpOnly, SameSite=Lax, signed with HMAC-SHA-256). HTTP Basic auth was used first but replaced: the company-managed Chrome on the laptop has `BasicAuthOverHttpEnabled=false`, which silently blocks Basic auth on plain HTTP. Credentials are a salted scrypt hash in `~/surveillance/archive/.viewer_auth.json`; the cookie signing key is random, in `.viewer_session_key`. Both files are mode 600 and not in git. Failed logins are delayed 1 s. There is a log-out button on every page. Change the password with `~/surveillance/webhook/.venv/bin/python ~/surveillance/archive/set_viewer_password.py`; this signs out all devices immediately. The current password is reused from the old MQTT config and was shared in chat, so it should be changed. Plain HTTP means anyone capturing traffic on the home Wi-Fi can read the login.
 5. The Telegram link uses `raspberry.local` (mDNS via Avahi), so a DHCP reservation is optional. `recorder.local` was considered and not set up.
 6. Reboot tests passed on 2026-11-09: a hard power cycle, then a clean reboot. The Pi now runs on **Wi-Fi** (`wlan0`, PI_IP; Ethernet unplugged) and is reachable as `raspberry.local`. All services came back, the USB drive mounted, both cameras recorded, the ngrok public `/health` answered, and Frigate and Mosquitto stayed stopped. Still to test: camera unplugged, internet down.
