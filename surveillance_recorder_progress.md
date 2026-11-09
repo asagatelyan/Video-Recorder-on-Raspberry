@@ -1130,7 +1130,7 @@ The earlier `*.bak-20261109` backups on the Pi were deleted (section 27); the pr
 
 Deploy pattern: `scp` the file to `/tmp` on the Pi, check it with `~/surveillance/webhook/.venv/bin/python -m py_compile`, copy it into place, then `sudo systemctl restart <service>` and check the journal.
 
-Agent SSH access: key `~/.ssh/example_ssh_key` on the Mac (no passphrase, dedicated to this Pi). Passwordless sudo for `alik` is enabled via `/etc/sudoers.d/90-alik-agent`; remove it when no longer needed.
+Agent SSH access: key `~/.ssh/example_ssh_key` on the Mac (no passphrase, dedicated to this Pi). Passwordless sudo (`/etc/sudoers.d/90-alik-agent`) was removed on 2026-11-09, so `sudo` on the Pi now asks for `alik`'s password.
 
 ## 21. How an event is processed
 
@@ -1201,7 +1201,7 @@ Viewer (`viewer.py`, port 8080, login required):
 4. Viewer login: done 2026-11-09, as a **form login with a session cookie** (30 days, HttpOnly, SameSite=Lax, signed with HMAC-SHA-256). HTTP Basic auth was used first but replaced: the company-managed Chrome on the laptop has `BasicAuthOverHttpEnabled=false`, which silently blocks Basic auth on plain HTTP. Credentials are a salted scrypt hash in `~/surveillance/archive/.viewer_auth.json`; the cookie signing key is random, in `.viewer_session_key`. Both files are mode 600 and not in git. Failed logins are delayed 1 s. There is a log-out button on every page. Change the password with `~/surveillance/webhook/.venv/bin/python ~/surveillance/archive/set_viewer_password.py`; this signs out all devices immediately. The current password is reused from the old MQTT config and was shared in chat, so it should be changed. Plain HTTP means anyone capturing traffic on the home Wi-Fi can read the login.
 5. The Telegram link uses `raspberry.local` (mDNS via Avahi), so a DHCP reservation is optional. `recorder.local` was considered and not set up.
 6. Reboot tests passed on 2026-11-09: a hard power cycle, then a clean reboot. The Pi now runs on **Wi-Fi** (`wlan0`, PI_IP; Ethernet unplugged) and is reachable as `raspberry.local`. All services came back, the USB drive mounted, both cameras recorded, the ngrok public `/health` answered, and Frigate and Mosquitto stayed stopped. Still to test: camera unplugged, internet down.
-7. Remove `/etc/sudoers.d/90-alik-agent` when the agent no longer needs sudo.
+7. Agent sudo: done 2026-11-09. The user deleted `/etc/sudoers.d/90-alik-agent`, and `sudo -n true` now fails with "a password is required". All services stayed active. The agent's SSH key `example_ssh_key` is still authorized (read-only work and file copies still work; sudo steps need the user). To revoke it, remove its line from `~/.ssh/authorized_keys` on the Pi and delete `~/.ssh/example_ssh_key*` on the Mac.
 
 ## 26. Frigate and MQTT stopped (2026-11-09)
 
