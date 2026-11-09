@@ -1,0 +1,27 @@
+[Unit]
+Description=Two-Camera RAM Rolling Recorder
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=alik
+Group=alik
+WorkingDirectory=/home/alik/surveillance/recorder
+
+RuntimeDirectory=surveillance-buffer
+RuntimeDirectoryMode=0750
+
+ExecStart=/usr/bin/python3 -u /home/alik/surveillance/recorder/recorder.py
+
+Restart=always
+RestartSec=5
+
+KillSignal=SIGTERM
+TimeoutStopSec=15
+
+NoNewPrivileges=true
+PrivateTmp=true
+
+[Install]
+WantedBy=multi-user.target

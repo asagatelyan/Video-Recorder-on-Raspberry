@@ -1,0 +1,17 @@
+[Unit]
+Description=Meraki Surveillance Webhook
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=alik
+Group=alik
+WorkingDirectory=/home/alik/surveillance/webhook
+Environment=HOME=/home/alik
+ExecStart=/home/alik/surveillance/webhook/.venv/bin/gunicorn --workers 1 --bind 127.0.0.1:5001 --access-logfile - app:app
+Restart=always
+RestartSec=5
+
+[Install]
+WantedBy=multi-user.target
