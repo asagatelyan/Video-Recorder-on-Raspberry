@@ -1,4 +1,5 @@
 .viewer_auth.json
+.viewer_session_key
 .webhook_secret
 telegram_config.json
 __pycache__/

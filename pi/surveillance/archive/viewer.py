@@ -1,9 +1,9 @@
 """LAN-only web page for watching archived event clips.
 
 Served on port 8080. It is not reachable through ngrok, which only
-forwards the webhook port. Every request requires HTTP Basic login
-against the hashed credentials in .viewer_auth.json
-(created with set_viewer_password.py).
+forwards the webhook port. Every page requires a form login against the
+hashed credentials in .viewer_auth.json (created with set_viewer_password.py).
+HTTP Basic auth is not used: managed Chrome blocks it on plain HTTP.
 """
 
 from datetime import timedelta
@@ -11,72 +11,159 @@ from pathlib import Path
 import hashlib
 import hmac
 import json
+import os
+import secrets
 import time
+from urllib.parse import quote
 
-from flask import Flask, Response, abort, render_template_string, request, send_file
+from flask import (
+    Flask, abort, redirect, render_template_string, request, send_file, session,
+)
+from flask.sessions import SecureCookieSessionInterface
 from werkzeug.security import check_password_hash
 
 import events
 from events import CAMERAS, local_text, parse_utc, utc_now
 
-app = Flask(__name__)
-
 LIST_DAYS = 14
 LIST_LIMIT = 300
 
-AUTH_FILE = Path(__file__).with_name(".viewer_auth.json")
+HERE = Path(__file__).resolve().parent
+AUTH_FILE = HERE / ".viewer_auth.json"
+SESSION_KEY_FILE = HERE / ".viewer_session_key"
 FAILED_LOGIN_DELAY = 1.0
+SESSION_DAYS = 30
 
-_verified = {"mtime": None, "digests": set()}
+
+class Sha256SessionInterface(SecureCookieSessionInterface):
+    digest_method = staticmethod(hashlib.sha256)
 
 
-def _login_ok():
-    auth = request.authorization
-
-    if not auth or auth.type != "basic":
-        return False
-
+def session_key():
     try:
-        mtime = AUTH_FILE.stat().st_mtime_ns
-        credentials = json.loads(AUTH_FILE.read_text())
+        return SESSION_KEY_FILE.read_text().strip()
+    except FileNotFoundError:
+        key = secrets.token_hex(32)
+        fd = os.open(SESSION_KEY_FILE, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+
+        with os.fdopen(fd, "w") as handle:
+            handle.write(key)
+
+        return key
+
+
+app = Flask(__name__)
+app.session_interface = Sha256SessionInterface()
+app.config.update(
+    SECRET_KEY=session_key(),
+    SESSION_COOKIE_NAME="viewer",
+    SESSION_COOKIE_HTTPONLY=True,
+    SESSION_COOKIE_SAMESITE="Lax",
+    PERMANENT_SESSION_LIFETIME=timedelta(days=SESSION_DAYS),
+)
+
+
+def load_credentials():
+    try:
+        return json.loads(AUTH_FILE.read_text())
     except (OSError, ValueError):
-        return False
+        return None
 
-    if _verified["mtime"] != mtime:
-        _verified["mtime"] = mtime
-        _verified["digests"] = set()
 
-    # Video players send many range requests; avoid re-running scrypt for each.
-    digest = hashlib.sha256(
-        f"{auth.username}\0{auth.password}".encode()
-    ).hexdigest()
+def credentials_version(credentials):
+    """Changes whenever the password is changed, which ends old sessions."""
+    return hashlib.sha256(credentials["hash"].encode()).hexdigest()[:16]
 
-    if digest in _verified["digests"]:
-        return True
 
-    valid = hmac.compare_digest(
-        str(auth.username or ""), str(credentials.get("user", ""))
-    ) and check_password_hash(credentials.get("hash", ""), auth.password or "")
+def logged_in():
+    credentials = load_credentials()
 
-    if valid:
-        _verified["digests"].add(digest)
+    return bool(
+        credentials
+        and session.get("user") == credentials.get("user")
+        and session.get("version") == credentials_version(credentials)
+    )
 
-    return valid
+
+def safe_next(target):
+    if target and target.startswith("/") and not target.startswith("//"):
+        return target
+
+    return "/"
+
+
+LOGIN_PAGE = """<!doctype html>
+<html lang="en"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Login - Motion events</title>
+<style>
+  body { font-family: -apple-system, system-ui, sans-serif; background: #111; color: #eee;
+         display: flex; justify-content: center; padding-top: 12vh; margin: 0; }
+  form { background: #1d1d1d; padding: 24px; border-radius: 10px; width: 280px; }
+  input { width: 100%; box-sizing: border-box; padding: 10px; margin: 6px 0 14px;
+          border-radius: 6px; border: 1px solid #444; background: #111; color: #eee; }
+  button { width: 100%; padding: 10px; border: 0; border-radius: 6px;
+           background: #8ab4f8; color: #111; font-weight: 600; }
+  .notice { border: 1px solid #c62828; background: #3b1111; color: #ffcdd2;
+            padding: 8px 12px; margin-bottom: 12px; border-radius: 6px; }
+</style></head><body>
+<form method="post" action="/login">
+  <h2>Motion events</h2>
+  {% if error %}<div class="notice">{{ error }}</div>{% endif %}
+  <label>User<input name="user" autocomplete="username" autocapitalize="none" required></label>
+  <label>Password<input name="password" type="password" autocomplete="current-password" required></label>
+  <input type="hidden" name="next" value="{{ next }}">
+  <button type="submit">Log in</button>
+</form></body></html>
+"""
 
 
 @app.before_request
 def require_login():
-    if _login_ok():
+    if request.endpoint in ("login", "login_submit") or logged_in():
         return None
 
-    if request.authorization:
-        time.sleep(FAILED_LOGIN_DELAY)
+    if request.path.endswith(".mp4"):
+        abort(401)
 
-    return Response(
-        "Login required",
-        401,
-        {"WWW-Authenticate": 'Basic realm="Motion events", charset="UTF-8"'},
+    return redirect(f"/login?next={quote(request.full_path.rstrip('?'), safe='/')}")
+
+
+@app.get("/login")
+def login():
+    return render_template_string(
+        LOGIN_PAGE, error=None, next=safe_next(request.args.get("next"))
     )
+
+
+@app.post("/login")
+def login_submit():
+    credentials = load_credentials()
+    user = request.form.get("user", "").strip()
+    password = request.form.get("password", "")
+    target = safe_next(request.form.get("next"))
+
+    valid = bool(credentials) and hmac.compare_digest(
+        user, str(credentials.get("user", ""))
+    ) and check_password_hash(credentials.get("hash", ""), password)
+
+    if not valid:
+        time.sleep(FAILED_LOGIN_DELAY)
+        return render_template_string(
+            LOGIN_PAGE, error="Wrong user or password.", next=target
+        ), 401
+
+    session.clear()
+    session.permanent = True
+    session["user"] = user
+    session["version"] = credentials_version(credentials)
+    return redirect(target)
+
+
+@app.post("/logout")
+def logout():
+    session.clear()
+    return redirect("/login")
 
 PAGE = """<!doctype html>
 <html lang="en">
@@ -104,7 +191,11 @@ PAGE = """<!doctype html>
 </style>
 </head>
 <body>
-<header><a href="/">Motion events</a></header>
+<header><a href="/">Motion events</a>
+  <form method="post" action="/logout" style="float:right;margin:0">
+    <button type="submit" style="background:none;border:0;color:#8ab4f8;font:inherit;cursor:pointer">Log out</button>
+  </form>
+</header>
 <main>
 {% if event %}
   <h1>{{ local_time }}</h1>
