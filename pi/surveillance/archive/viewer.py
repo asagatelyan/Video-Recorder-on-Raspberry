@@ -48,8 +48,7 @@ PAGE = """<!doctype html>
   <h1>{{ local_time }}</h1>
   <div class="meta">
     Triggered by: {{ triggers }}<br>
-    Status: <span class="s-{{ event.status }}">{{ event.status }}</span><br>
-    <a href="{{ vision_url }}">Meraki Vision video wall</a>
+    Status: <span class="s-{{ event.status }}">{{ event.status }}</span>
   </div>
   {% if event.status in ("pending", "extracting") %}
     <div class="notice">Video is still being saved. This page refreshes automatically.</div>
@@ -155,7 +154,6 @@ def event_page(event_id):
         names=CAMERAS,
         cameras=[c for c in CAMERAS if c in event["clips"]]
         or events.triggered_cameras(event),
-        vision_url=events.MERAKI_VISION_URL,
         app_links=app_links_for(event),
         local_time=local_text(parse_utc(event["first_occurred"])),
         triggers=triggers_for(event),
