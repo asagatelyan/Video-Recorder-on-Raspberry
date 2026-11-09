@@ -96,9 +96,9 @@ def camera_for(payload):
 def meraki_app_link(device_url, occurred_at=None):
     """Camera page at the event time; iOS opens it in the Meraki app.
 
-    The app claims */n/*/manage/nodes/new_list/* on nXXX.dashboard.meraki.com
-    (apple-app-site-association). nXXX.meraki.com only redirects there, and
-    iOS does not follow redirects for app links, so the host is rewritten.
+    Only the plain dashboard.meraki.com host opens the app (tested on iOS);
+    the shard host in Meraki's deviceUrl (nXXX.dashboard.meraki.com) and
+    account.meraki.com open the website instead.
     """
     parts = urlsplit(str(device_url or ""))
     host = parts.hostname or ""
@@ -110,9 +110,6 @@ def meraki_app_link(device_url, occurred_at=None):
     ):
         return None
 
-    if not host.endswith(".dashboard.meraki.com"):
-        host = host.split(".")[0] + ".dashboard.meraki.com"
-
     query = ""
 
     if occurred_at:
@@ -122,7 +119,7 @@ def meraki_app_link(device_url, occurred_at=None):
         except ValueError:
             pass
 
-    return urlunsplit(("https", host, parts.path, query, ""))
+    return urlunsplit(("https", "dashboard.meraki.com", parts.path, query, ""))
 
 
 def require_storage():

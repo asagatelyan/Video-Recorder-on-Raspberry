@@ -1137,7 +1137,7 @@ Agent SSH access: key `~/.ssh/example_ssh_key` on the Mac (no passphrase, dedica
    - Meraki sends no "motion ended" webhook, so "motion finished" means the last motion alert in the event. Each alert stores `alert_data_keys` (field names only) to check whether Meraki ever includes a duration or end time.
    - Otherwise a new event is created.
 3. Telegram photo is sent as before, with the time in local time and two links:
-   - **Meraki Vision**: fixed video-wall link `https://vision.meraki.com/n/738027388935353508/video-walls/738027388935341244` (`MERAKI_VISION_URL` in `events.py`). It replaced the per-camera Dashboard link on 2026-11-09; no Meraki API key is used.
+   - **Meraki app (camera)**: `https://dashboard.meraki.com<path from deviceUrl>?timestamp=<occurredAt − 10 s, ms>`. Verified on iOS 2026-11-09: opens the Meraki app on the triggering camera at the event time. The shard host from `deviceUrl` (`n311.dashboard.meraki.com`) and `account.meraki.com` only open the website. Fallback when `deviceUrl` is missing: the Vision video wall link (`MERAKI_VISION_URL`), which does not show video on the phone.
    - **Local video (home)**: `http://raspberry.local:8080/e/<event id>` (mDNS name; IP PI_IP).
    - If the snapshot download fails, the text message with links is still sent.
    - If Telegram fails, HTTP 500 is returned. Meraki was observed **not** to retry on 2026-11-09, so that notification is lost.
@@ -1185,7 +1185,7 @@ Measured size: a 2-camera event of about 140 s is about 59 MB (NV13 about 51 MB,
 ## 25. Open items
 
 1. **Real end-to-end check by the user**: trigger motion, then confirm in Telegram that the photo arrives, both links work, and the local page plays both clips on the phone.
-2. **Meraki link**: now the fixed Vision video wall; it opens live video, not the event time.
+2. **Meraki link**: solved (see section 21). Meraki sends no motion end time; `alertData` keys are imageEnabled, imageUrl, imagerId, isMotionRecapSupported, motionDetectorAllowsRecap, motionRecapEnabled, timestamp.
 3. **Security**: the Frigate `config.yml` contains the MQTT password in plain text. Move it to an environment variable (`{FRIGATE_MQTT_PASSWORD}` + `.env`, mode 600) and rotate the password.
 4. Viewer has no login; anyone on the home LAN can watch clips. Add basic auth if needed.
 5. The Telegram link uses `raspberry.local` (mDNS via Avahi), so a DHCP reservation is optional. `recorder.local` was considered and not set up.

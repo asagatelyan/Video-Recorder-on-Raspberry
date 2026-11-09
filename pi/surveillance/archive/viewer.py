@@ -113,58 +113,6 @@ def app_links_for(event):
     return links
 
 
-TEST_PAGE = """<!doctype html>
-<html lang="en"><head><meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Meraki app link test</title>
-<style>body{font-family:-apple-system,system-ui,sans-serif;padding:16px;background:#111;color:#eee}
-a{display:block;margin:10px 0;padding:12px;background:#1d1d1d;color:#8ab4f8;border-radius:8px;
-text-decoration:none;word-break:break-all}</style></head><body>
-<h1>Meraki app link test</h1>
-<p>Open this page in Safari, tap each link, and note which one opens the Meraki app.
-Time used: {{ time }} (2 minutes ago).</p>
-{% for camera, variants in links.items() %}
-  <h2>{{ camera }}</h2>
-  {% for label, url in variants %}<a href="{{ url }}"><b>{{ label }}</b><br>{{ url }}</a>{% endfor %}
-{% endfor %}
-</body></html>
-"""
-
-
-@app.get("/meraki-test")
-def meraki_test():
-    moment = utc_now() - timedelta(minutes=2)
-    device_urls = {}
-
-    for day in events.day_dirs():
-        for event in events.events_in_day(day):
-            for alert in event["alerts"]:
-                camera = alert.get("camera")
-
-                if camera and alert.get("device_url") and camera not in device_urls:
-                    device_urls[camera] = alert["device_url"]
-
-        if len(device_urls) == len(CAMERAS):
-            break
-
-    links = {}
-
-    for camera, device_url in device_urls.items():
-        dashboard = events.meraki_app_link(device_url, events.iso(moment))
-
-        if not dashboard:
-            continue
-
-        path_and_query = dashboard.split(".meraki.com", 1)[1]
-        links[CAMERAS[camera]] = [
-            ("1. account.meraki.com", f"https://account.meraki.com{path_and_query}"),
-            ("2. dashboard.meraki.com", f"https://dashboard.meraki.com{path_and_query}"),
-            ("3. current link (shard host)", dashboard),
-        ]
-
-    return render_template_string(TEST_PAGE, links=links, time=local_text(moment))
-
-
 @app.get("/")
 def index():
     cutoff = utc_now() - timedelta(days=LIST_DAYS)
