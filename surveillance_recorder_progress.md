@@ -1162,6 +1162,7 @@ Measured size: a 2-camera event of about 140 s is about 59 MB (NV13 about 51 MB,
 | Camera monitoring | Telegram warning if a camera has produced no new segment for 60 s, plus a recovery message; 60 s startup grace |
 | USB monitoring | Telegram warning if `/mnt/camera-storage` is not mounted; all writes refuse to run unless it is a real mount (fstab uses `nofail`) |
 | Archive retention | Hourly: delete days older than 90 days; delete oldest days while free space < 20 GB; Telegram warning if still low |
+| Clock at boot | The Pi has no RTC battery and boots with a stale clock; NTP corrected it ~4–5 min forward about 1 min after boot (seen 2026-11-09), which mis-named early segments and caused a false camera warning. The recorder unit now has an `ExecStartPre` that waits up to 120 s for `NTPSynchronized=yes` (records anyway without internet). Verified by reboot: the recorder started 20 s after boot, right after NTP sync |
 | Interrupted extraction | Events left in `extracting` are re-queued when the archiver starts; crashes mark the event `failed` and warn |
 
 ## 23. Services (all enabled)
@@ -1189,7 +1190,7 @@ Measured size: a 2-camera event of about 140 s is about 59 MB (NV13 about 51 MB,
 3. **Security**: the Frigate `config.yml` contains the MQTT password in plain text. Move it to an environment variable (`{FRIGATE_MQTT_PASSWORD}` + `.env`, mode 600) and rotate the password.
 4. Viewer login: done 2026-11-09. Every request needs HTTP Basic auth (user `alik`). Only a salted scrypt hash is stored, in `~/surveillance/archive/.viewer_auth.json` (mode 600, not in git). Failed logins are delayed 1 s. Change the password on the Pi with `~/surveillance/webhook/.venv/bin/python ~/surveillance/archive/set_viewer_password.py`; the viewer picks it up without a restart. The current password is reused from the old MQTT config and was shared in chat, so it should be changed. Basic auth over plain HTTP is readable by anyone on the home Wi-Fi who captures traffic.
 5. The Telegram link uses `raspberry.local` (mDNS via Avahi), so a DHCP reservation is optional. `recorder.local` was considered and not set up.
-6. Remaining reliability tests: camera unplugged, internet down, full reboot with the new services.
+6. Reboot tests passed on 2026-11-09: a hard power cycle, then a clean reboot. The Pi now runs on **Wi-Fi** (`wlan0`, PI_IP; Ethernet unplugged) and is reachable as `raspberry.local`. All services came back, the USB drive mounted, both cameras recorded, the ngrok public `/health` answered, and Frigate and Mosquitto stayed stopped. Still to test: camera unplugged, internet down.
 7. Remove `/etc/sudoers.d/90-alik-agent` when the agent no longer needs sudo.
 
 ## 26. Frigate and MQTT stopped (2026-11-09)

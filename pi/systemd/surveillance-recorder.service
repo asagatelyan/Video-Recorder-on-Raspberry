@@ -13,6 +13,10 @@ RuntimeDirectory=surveillance-buffer
 RuntimeDirectoryMode=0750
 RuntimeDirectoryPreserve=yes
 
+# The Pi has no RTC battery: segment names must not use the stale boot clock.
+# Wait for NTP, but record anyway if there is no internet.
+ExecStartPre=/bin/sh -c 'for i in $(seq 120); do [ "$(timedatectl show -p NTPSynchronized --value)" = yes ] && exit 0; sleep 1; done; echo "clock not NTP-synchronized after 120 s, starting anyway"'
+TimeoutStartSec=180
 ExecStart=/usr/bin/python3 -u /home/alik/surveillance/recorder/recorder.py
 
 Restart=always
