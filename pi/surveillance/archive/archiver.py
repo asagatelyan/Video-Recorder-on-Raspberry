@@ -509,12 +509,12 @@ def process_event(event_id):
 def clip_line(event):
     part = event.get("part", 1)
     seconds = max((clip.get("seconds") or 0 for clip in event["clips"].values()), default=0)
-    label = "Clip ready" if part == 1 else f"Clip {part} ready"
+    name = "The clip" if part == 1 else f"Clip {part}"
 
     if event["status"] == "failed":
-        line = "Clip not saved" if part == 1 else f"Clip {part} not saved"
+        line = f"{name} was not saved"
     else:
-        line = f"{label}: {duration_text(seconds)}"
+        line = f"{name} is ready: {duration_text(seconds)}"
 
         if event["status"] == "partial":
             line += " (partial)"
