@@ -202,6 +202,11 @@ PAGE = """<!doctype html>
   <div class="meta">
     Triggered by: {{ triggers }}<br>
     Status: <span class="s-{{ event.status }}">{{ event.status }}</span>
+    {% if motion_until %}<br>Pi saw motion until {{ motion_until }}{% endif %}
+    {% if event.parent or event.continues_in %}<br>Clip part {{ event.part or 1 }}
+      {% if event.parent %}&middot; <a href="/e/{{ event.parent }}">previous clip</a>{% endif %}
+      {% if event.continues_in %}&middot; <a href="/e/{{ event.continues_in }}">next clip</a>{% endif %}
+    {% endif %}
   </div>
   {% if event.status in ("pending", "extracting") %}
     <div class="notice">Video is still being saved. This page refreshes automatically.</div>
@@ -229,6 +234,7 @@ PAGE = """<!doctype html>
       <tr>
         <td><a href="/e/{{ row.id }}">{{ row.time }}</a></td>
         <td>{{ row.triggers }}</td>
+        <td>{{ row.length }}</td>
         <td class="s-{{ row.status }}">{{ row.status }}</td>
       </tr>
     {% endfor %}
@@ -249,15 +255,40 @@ def triggers_for(event):
         if name not in names:
             names.append(name)
 
+    if event.get("parent"):
+        names.insert(0, "motion continued")
+
     return ", ".join(names)
 
 
+def length_for(event):
+    seconds = max(
+        (clip.get("seconds") or 0 for clip in event.get("clips", {}).values()), default=0
+    )
+
+    if not seconds:
+        return ""
+
+    seconds = int(round(seconds))
+    return f"{seconds // 60}:{seconds % 60:02d}"
+
+
 def app_links_for(event):
+    """Meraki app link per camera, at this clip's start time."""
+    alerts = list(event["alerts"])
+
+    if event.get("root"):
+        try:
+            alerts += events.load_event(event["root"])["alerts"]
+        except (ValueError, OSError):
+            pass
+
     links = {}
 
-    for alert in event["alerts"]:
+    for alert in alerts:
         camera = alert.get("camera")
-        link = events.meraki_app_link(alert.get("device_url"), alert["occurred_at"])
+        moment = alert["occurred_at"] if not event.get("clip_start") else event["clip_start"]
+        link = events.meraki_app_link(alert.get("device_url"), moment)
 
         if camera and link and camera not in links:
             links[camera] = link
@@ -281,6 +312,7 @@ def index():
                 "id": event["id"],
                 "time": local_text(first),
                 "triggers": triggers_for(event),
+                "length": length_for(event),
                 "status": event["status"],
             })
 
@@ -309,6 +341,8 @@ def event_page(event_id):
         or events.triggered_cameras(event),
         app_links=app_links_for(event),
         local_time=local_text(parse_utc(event["first_occurred"])),
+        motion_until=local_text(parse_utc(event["motion_until"]))
+        if event.get("motion_until") else None,
         triggers=triggers_for(event),
         refresh=event["status"] in ("pending", "extracting"),
     )

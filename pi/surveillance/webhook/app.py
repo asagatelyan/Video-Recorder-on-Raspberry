@@ -23,8 +23,6 @@ TG_CONFIG = json.loads(
 BOT_TOKEN = TG_CONFIG["bot_token"]
 CHAT_ID = TG_CONFIG["chat_id"]
 
-VIEWER_BASE_URL = "http://raspberry.local:8080"
-
 
 def telegram_request(method, fields, photo=None):
     url = f"https://api.telegram.org/bot{BOT_TOKEN}/{method}"
@@ -65,8 +63,11 @@ def telegram_request(method, fields, photo=None):
     if not result.get("ok"):
         raise RuntimeError("Telegram rejected the message")
 
+    return result.get("result") or {}
+
 
 def send_motion_alert(payload, event_id=None):
+    """Sends the alert; returns what the archiver needs to edit it later."""
     device = payload.get("deviceName", "Unknown camera")
     occurred = payload.get("occurredAt", "Time unavailable")
     alert_data = payload.get("alertData") or {}
@@ -89,7 +90,7 @@ def send_motion_alert(payload, event_id=None):
         ]
 
     if event_id:
-        viewer_url = f"{VIEWER_BASE_URL}/e/{event_id}"
+        viewer_url = f"{events.VIEWER_BASE_URL}/e/{event_id}"
         links.append(f'<a href="{html.escape(viewer_url)}">Local video (home)</a>')
 
     caption = (
@@ -111,16 +112,22 @@ def send_motion_alert(payload, event_id=None):
             caption += "\n(snapshot unavailable)"
 
     if photo:
-        telegram_request(
+        sent = telegram_request(
             "sendPhoto",
             {"chat_id": CHAT_ID, "caption": caption, "parse_mode": "HTML"},
             photo
         )
     else:
-        telegram_request(
+        sent = telegram_request(
             "sendMessage",
             {"chat_id": CHAT_ID, "text": caption, "parse_mode": "HTML"}
         )
+
+    return {
+        "kind": "photo" if photo else "text",
+        "message_id": sent.get("message_id"),
+        "caption": caption,
+    }
 
 
 def fetch_snapshot(image_url):
@@ -191,7 +198,7 @@ def meraki_webhook():
     event_id = registered["event_id"] if registered else None
 
     try:
-        send_motion_alert(payload, event_id)
+        sent = send_motion_alert(payload, event_id)
         print(f"Telegram motion notification sent: {device}")
     except Exception as error:
         print(f"Motion notification failed (Telegram): {type(error).__name__}")
@@ -199,7 +206,11 @@ def meraki_webhook():
 
     if registered:
         try:
-            events.mark_notified(registered["event_id"], registered["alert_index"])
+            events.mark_notified(
+                registered["event_id"],
+                registered["alert_index"],
+                sent if sent.get("message_id") else None,
+            )
         except Exception as error:
             print(f"Archive notify flag failed: {type(error).__name__}")
 

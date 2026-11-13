@@ -1,0 +1,53 @@
+# Motion clip settings for the surveillance recorder.
+#
+# Edit on the Pi:  nano ~/surveillance/archive/settings.toml
+# Changes are picked up within a few seconds; no restart is needed.
+# If the file has an error, the previous values stay in use and a
+# Telegram warning is sent.
+
+[clip]
+# Seconds of video kept before the first motion alert (0-120).
+pre_seconds = 10
+
+# Seconds of video kept after the motion has ended (5-600).
+# With motion detection "on", any motion seen by the Pi during this
+# time extends the clip, so this is also the "no motion" wait.
+post_seconds = 60
+
+# Longest single clip in minutes (1-60). If motion continues, the next
+# clip starts right where this one ends.
+max_minutes = 15
+
+
+[motion]
+# Motion detection on the Pi, used to extend clips while motion continues.
+#   "off" - clips follow the Meraki alerts only
+#   "log" - the Pi measures motion and logs it, but does not extend clips
+#   "on"  - clips are extended while the Pi sees motion
+mode = "log"
+
+# A change over this percent of the picture is treated as a lighting
+# change (day/night switch, headlights), not as motion (1-100).
+ignore_above_percent = 60
+
+# Per camera sensitivity. The Pi compares one picture every 3-4 seconds.
+#   changed_percent - percent of the picture that must change to count
+#                     as motion (0.01-100). Lower = more sensitive.
+#   pixel_delta     - how much a pixel's brightness (0-255) must change
+#                     to count as changed (1-255). Lower = more sensitive.
+[motion.nv13]
+changed_percent = 0.5
+pixel_delta = 25
+
+[motion.nm23]
+changed_percent = 0.5
+pixel_delta = 25
+
+
+[storage]
+# Events older than this are deleted (1-3650).
+retain_days = 90
+
+# The oldest events are deleted while free space on the USB drive is
+# below this many GB (5-200).
+min_free_gb = 20

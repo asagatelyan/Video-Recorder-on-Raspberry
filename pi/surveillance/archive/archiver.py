@@ -1,12 +1,18 @@
 #!/usr/bin/env python3
 """Copies event footage from the RAM buffer to the USB archive.
 
+While an event is pending, its segments are copied to the event folder on
+USB as they complete, so a clip can be longer than the RAM buffer. With
+motion mode "on" (settings.toml), the Pi's own motion check extends the
+clip until no motion is seen for post_seconds; clips longer than
+max_minutes continue in a new event.
+
 Also watches recorder health and archive disk space, and reports
 problems to Telegram.
 """
 
 from datetime import datetime, timedelta, timezone
-from pathlib import Path
+import html
 import os
 import shutil
 import signal
@@ -15,7 +21,7 @@ import time
 
 import events
 from events import (
-    BUFFER, CAMERAS, LOCAL_TZ, STORAGE_MOUNT,
+    BUFFER, CAMERAS, LOCAL_TZ, STORAGE_MOUNT, VIEWER_BASE_URL,
     iso, local_text, parse_utc, utc_now,
 )
 
@@ -23,17 +29,23 @@ CHECK_INTERVAL = 5
 COVERAGE_TOLERANCE = 2
 MAX_SEGMENT_SECONDS = 10
 READY_WAIT_SECONDS = 60
-FFMPEG_TIMEOUT = 180
+FFMPEG_TIMEOUT = 600
+STAGING = ".segments"
 
 STALE_SECONDS = 60
 HEALTH_INTERVAL = 30
 
-RETAIN_DAYS = 90
-MIN_FREE_GB = 20
 CRITICAL_FREE_GB = 3
 CLEANUP_INTERVAL = 600
 DISK_WARNING_REPEAT = 6 * 3600
 RAM_WARNING_PERCENT = 80
+
+MOTION_LOG = STORAGE_MOUNT / "motion-log"
+MOTION_LOG_DAYS = 14
+MOTION_WIDTH, MOTION_HEIGHT = 320, 180
+MOTION_BACKFILL_SECONDS = 300
+MOTION_BATCH = 20
+MOTION_MEMORY_SECONDS = 3600
 
 running = True
 
@@ -48,6 +60,15 @@ def notify(text):
         events.telegram_text(text)
     except Exception as error:
         log(f"Telegram warning failed: {type(error).__name__}: {error}")
+
+
+def duration_text(seconds):
+    seconds = int(round(seconds))
+
+    if seconds < 60:
+        return f"{seconds} s"
+
+    return f"{seconds // 60} min {seconds % 60} s"
 
 
 def segment_start(path):
@@ -78,8 +99,188 @@ def completed_segments(camera):
     ]
 
 
+def known_segments(camera, folder):
+    """Completed segments from the event's USB copy and the RAM buffer."""
+    ram = completed_segments(camera)
+    ends = {path.name: end for _, end, path in ram}
+    paths = {path.name: path for _, _, path in ram}
+    staged = folder / STAGING / camera
+
+    if staged.is_dir():
+        for path in staged.glob(f"{camera}-*.ts"):
+            paths[path.name] = path
+
+    found = sorted(
+        (segment_start(path), path) for path in paths.values()
+        if segment_start(path) is not None
+    )
+    segments = []
+
+    for index, (start, path) in enumerate(found):
+        if index + 1 < len(found):
+            end = found[index + 1][0]
+        elif path.name in ends:
+            end = ends[path.name]
+        else:
+            continue
+
+        segments.append((start, end, path))
+
+    return segments
+
+
+def stage_segments(event_id, cameras, window_start, window_end):
+    """Copy completed segments of a pending event from RAM to its USB folder."""
+    if free_gb() < CRITICAL_FREE_GB:
+        return
+
+    folder = events.event_dir(event_id) / STAGING
+
+    for camera in cameras:
+        target = folder / camera
+
+        for start, end, path in completed_segments(camera):
+            if end <= window_start or start >= window_end:
+                continue
+
+            destination = target / path.name
+
+            if destination.exists():
+                continue
+
+            target.mkdir(parents=True, exist_ok=True)
+            tmp = target / f".{path.name}.tmp"
+
+            try:
+                shutil.copyfile(path, tmp)
+                os.replace(tmp, destination)
+            except FileNotFoundError:
+                tmp.unlink(missing_ok=True)
+
+
+def keyframe(path):
+    """First picture of a segment as small grayscale bytes, or None."""
+    command = [
+        "nice", "-n", "10", "/usr/bin/ffmpeg", "-nostdin", "-hide_banner",
+        "-loglevel", "error", "-skip_frame", "nokey", "-i", str(path),
+        "-frames:v", "1",
+        "-vf", f"scale={MOTION_WIDTH}:{MOTION_HEIGHT},format=gray",
+        "-f", "rawvideo", "-",
+    ]
+
+    try:
+        result = subprocess.run(command, capture_output=True, timeout=30)
+    except subprocess.TimeoutExpired:
+        return None
+
+    if len(result.stdout) != MOTION_WIDTH * MOTION_HEIGHT:
+        return None
+
+    return result.stdout
+
+
+def frame_change(before, after, pixel_delta):
+    """Percent of pixels that changed, ignoring an overall brightness shift."""
+    count = len(before)
+    shift = (sum(after) - sum(before)) / count
+    changed = sum(
+        1 for old, new in zip(before, after) if abs(new - old - shift) > pixel_delta
+    )
+    return 100 * changed / count, shift
+
+
+class MotionMonitor:
+    """Compares the first picture of each new segment with the previous one."""
+
+    def __init__(self):
+        self.done = {camera: None for camera in CAMERAS}
+        self.analysed_until = {camera: None for camera in CAMERAS}
+        self.previous = {camera: None for camera in CAMERAS}
+        self.moving = {camera: [] for camera in CAMERAS}
+
+    def run(self, now):
+        current = events.settings()
+
+        if current["motion_mode"] == "off":
+            return
+
+        for camera in CAMERAS:
+            segments = completed_segments(camera)
+
+            if self.done[camera] is None:
+                horizon = now - timedelta(seconds=MOTION_BACKFILL_SECONDS)
+                todo = [segment for segment in segments if segment[0] >= horizon]
+            else:
+                todo = [segment for segment in segments if segment[0] > self.done[camera]]
+
+            for segment in todo[:MOTION_BATCH]:
+                self.analyse(camera, *segment, current)
+
+            cutoff = now - timedelta(seconds=MOTION_MEMORY_SECONDS)
+            self.moving[camera] = [start for start in self.moving[camera] if start > cutoff]
+
+    def analyse(self, camera, start, end, path, current):
+        frame = keyframe(path)
+        previous = self.previous[camera]
+        self.done[camera] = start
+        self.analysed_until[camera] = end
+        self.previous[camera] = (start, frame) if frame else None
+
+        if not frame or not previous:
+            return
+
+        gap = (start - previous[0]).total_seconds()
+
+        if gap > MAX_SEGMENT_SECONDS:
+            return
+
+        sensitivity = current["cameras"][camera]
+        changed, shift = frame_change(previous[1], frame, sensitivity["pixel_delta"])
+        lighting = changed >= current["ignore_above_percent"]
+        moving = not lighting and changed >= sensitivity["changed_percent"]
+
+        if moving:
+            self.moving[camera].append(start)
+
+        write_motion_log(start, camera, changed, shift, lighting, moving)
+
+    def latest(self, cameras, after, until):
+        """Newest motion time in (after, until] on any of `cameras`."""
+        found = [
+            start for camera in cameras for start in self.moving[camera]
+            if after < start <= until
+        ]
+        return max(found, default=None)
+
+    def caught_up(self, cameras, moment):
+        return all(
+            self.analysed_until[camera] and self.analysed_until[camera] >= moment
+            for camera in cameras
+        )
+
+
+def write_motion_log(start, camera, changed, shift, lighting, moving):
+    """One CSV line per analysed segment, for tuning settings.toml."""
+    try:
+        MOTION_LOG.mkdir(exist_ok=True)
+        day = start.astimezone(LOCAL_TZ).strftime("%Y-%m-%d")
+        path = MOTION_LOG / f"{day}.csv"
+        new = not path.exists()
+
+        with open(path, "a") as handle:
+            if new:
+                handle.write("local_time,camera,changed_percent,brightness_shift,result\n")
+
+            result = "light" if lighting else "motion" if moving else "-"
+            handle.write(
+                f"{local_text(start)},{camera},{changed:.2f},{shift:.1f},{result}\n"
+            )
+    except OSError as error:
+        log(f"motion log write failed: {error}")
+
+
 def extract_camera(camera, window_start, window_end, folder):
-    segments = completed_segments(camera)
+    segments = known_segments(camera, folder)
     chosen = [
         segment for segment in segments
         if segment[0] < window_end and segment[1] > window_start
@@ -172,8 +373,48 @@ def footage_ready(cameras, window_end, now):
     return True
 
 
-def claim_due_events(now):
+def track_pending(now, motion):
+    """Extend pending events with Pi motion, then copy their segments to USB."""
+    mode = events.settings()["motion_mode"]
+    staging = []
+
+    with events.archive_lock():
+        for event in events.recent_events(now, days=2):
+            if event["status"] != "pending":
+                continue
+
+            cameras = events.triggered_cameras(event)
+
+            if mode != "off":
+                since = parse_utc(event.get("motion_until") or event["first_occurred"])
+                latest = motion.latest(cameras, since, parse_utc(event["window_end"]))
+
+                if latest:
+                    old_end = event["window_end"]
+                    event["motion_until"] = iso(latest)
+                    events.update_window(event)
+                    events.save_event(event)
+
+                    if event["window_end"] != old_end:
+                        log(
+                            f"{event['id']}: motion at {local_text(latest)}, "
+                            f"clip now ends {local_text(parse_utc(event['window_end']))}"
+                        )
+                    else:
+                        log(f"{event['id']}: motion at {local_text(latest)} ({mode} mode)")
+
+            staging.append((
+                event["id"], cameras,
+                parse_utc(event["window_start"]), parse_utc(event["window_end"]),
+            ))
+
+    for item in staging:
+        stage_segments(*item)
+
+
+def claim_due_events(now, motion):
     due = []
+    wait_for_motion = events.settings()["motion_mode"] == "on"
 
     with events.archive_lock():
         for event in events.recent_events(now, days=2):
@@ -184,11 +425,22 @@ def claim_due_events(now):
                 continue
 
             cameras = events.triggered_cameras(event)
+            window_end = parse_utc(event["window_end"])
 
-            if not footage_ready(cameras, parse_utc(event["window_end"]), now):
+            if not footage_ready(cameras, window_end, now):
+                continue
+
+            late = now > window_end + timedelta(seconds=READY_WAIT_SECONDS)
+
+            if wait_for_motion and not late and not motion.caught_up(cameras, window_end):
                 continue
 
             event["status"] = "extracting"
+
+            if events.needs_continuation(event):
+                child = events.new_continuation(event)
+                log(f"{event['id']}: reached max clip length, continues in {child['id']}")
+
             events.save_event(event)
             due.append(event["id"])
 
@@ -200,10 +452,13 @@ def process_event(event_id):
     folder = events.event_dir(event_id)
     window_start = parse_utc(event["window_start"])
     window_end = parse_utc(event["window_end"])
+    cameras = events.triggered_cameras(event)
+
+    stage_segments(event_id, cameras, window_start, window_end)
 
     clips = {
         camera: extract_camera(camera, window_start, window_end, folder)
-        for camera in events.triggered_cameras(event)
+        for camera in cameras
     }
 
     states = {clip["status"] for clip in clips.values()}
@@ -222,9 +477,16 @@ def process_event(event_id):
         event["archived_at"] = iso(utc_now())
         events.save_event(event)
 
+    shutil.rmtree(folder / STAGING, ignore_errors=True)
+
     log(f"{event_id}: {status} " + ", ".join(
         f"{camera}={clip['status']}" for camera, clip in clips.items()
     ))
+
+    try:
+        announce_clip(event)
+    except Exception as error:
+        log(f"{event_id}: clip announcement failed: {type(error).__name__}: {error}")
 
     if status != "done":
         lines = [f"Event {event_id}: video archive {status.upper()}"]
@@ -239,6 +501,53 @@ def process_event(event_id):
         notify("\n".join(lines))
 
 
+def clip_line(event):
+    part = event.get("part", 1)
+    seconds = max((clip.get("seconds") or 0 for clip in event["clips"].values()), default=0)
+    label = "Clip ready" if part == 1 else f"Clip {part} ready"
+
+    if event["status"] == "failed":
+        line = "Clip not saved" if part == 1 else f"Clip {part} not saved"
+    else:
+        line = f"{label}: {duration_text(seconds)}"
+
+        if event["status"] == "partial":
+            line += " (partial)"
+
+    if event.get("continues_in"):
+        line += ", motion continues"
+
+    if part > 1:
+        url = html.escape(f"{VIEWER_BASE_URL}/e/{event['id']}")
+        line += f' | <a href="{url}">Local video</a>'
+
+    return line
+
+
+def announce_clip(event):
+    """Add a "Clip ready" line to the event's Telegram alert message(s)."""
+    line = clip_line(event)
+    root_id = event.get("root") or event["id"]
+
+    with events.archive_lock():
+        root = events.load_event(root_id)
+        root.setdefault("clip_lines", []).append(line)
+        events.save_event(root)
+
+    targets = [(alert["telegram"], root["clip_lines"]) for alert in root["alerts"]
+               if alert.get("telegram")]
+
+    if root_id != event["id"]:
+        targets += [(alert["telegram"], [line]) for alert in event["alerts"]
+                    if alert.get("telegram")]
+
+    for message, lines in targets:
+        try:
+            events.telegram_append(message, lines)
+        except Exception as error:
+            log(f"{event['id']}: Telegram edit failed: {type(error).__name__}: {error}")
+
+
 def fail_event(event_id, error):
     detail = f"{type(error).__name__}: {error}"
     log(f"{event_id}: extraction crashed: {detail}")
@@ -249,6 +558,8 @@ def fail_event(event_id, error):
             event["status"] = "failed"
             event["error"] = detail
             events.save_event(event)
+
+        shutil.rmtree(events.event_dir(event_id) / STAGING, ignore_errors=True)
     except Exception as save_error:
         log(f"{event_id}: could not record failure: {save_error}")
 
@@ -272,6 +583,32 @@ class Health:
         self.last_cleanup = 0.0
         self.ram_full = False
         self.started = time.time()
+        self.settings_error = None
+        self.settings_seen = None
+
+    def check_settings(self):
+        current = events.settings()
+        error = events.settings_error()
+
+        if error != self.settings_error:
+            self.settings_error = error
+
+            if error:
+                log(f"settings.toml error: {error}")
+                notify(
+                    f"WARNING: settings.toml has an error ({error}). "
+                    "The previous settings stay in use."
+                )
+            else:
+                log("settings.toml error fixed")
+
+        if current != self.settings_seen:
+            self.settings_seen = current
+            log(
+                f"settings: before {current['pre_seconds']}s, after "
+                f"{current['post_seconds']}s, max {current['max_seconds'] / 60:g} min, "
+                f"motion {current['motion_mode']}, cameras {current['cameras']}"
+            )
 
     def check_cameras(self):
         now = time.time()
@@ -324,7 +661,9 @@ class Health:
             return
 
         self.last_cleanup = now
-        cutoff = datetime.now(LOCAL_TZ) - timedelta(days=RETAIN_DAYS)
+        current = events.settings()
+        min_free = current["min_free_gb"]
+        cutoff = datetime.now(LOCAL_TZ) - timedelta(days=current["retain_days"])
         removed = {"older than retention": 0, "low disk space": 0}
 
         for folder in events_oldest_first():
@@ -337,7 +676,7 @@ class Health:
 
             if started < cutoff:
                 reason = "older than retention"
-            elif free_gb() < MIN_FREE_GB:
+            elif free_gb() < min_free:
                 reason = "low disk space"
             else:
                 break
@@ -351,13 +690,14 @@ class Health:
             if count:
                 log(f"archive cleanup: removed {count} event(s) ({reason})")
 
+        cleanup_motion_log()
         free = free_gb()
 
-        if free < MIN_FREE_GB and now - self.last_disk_warning > DISK_WARNING_REPEAT:
+        if free < min_free and now - self.last_disk_warning > DISK_WARNING_REPEAT:
             self.last_disk_warning = now
             notify(
                 f"WARNING: only {free:.1f} GB free on the USB archive "
-                f"after cleanup (minimum {MIN_FREE_GB} GB)."
+                f"after cleanup (minimum {min_free} GB)."
             )
 
     def check_ram_buffer(self):
@@ -406,6 +746,14 @@ def remove_event(folder, protect_pending):
     return True
 
 
+def cleanup_motion_log():
+    cutoff = (datetime.now(LOCAL_TZ) - timedelta(days=MOTION_LOG_DAYS)).strftime("%Y-%m-%d")
+
+    for path in MOTION_LOG.glob("*.csv"):
+        if path.stem < cutoff:
+            path.unlink(missing_ok=True)
+
+
 def free_gb():
     return shutil.disk_usage(STORAGE_MOUNT).free / 1e9
 
@@ -422,6 +770,7 @@ def main():
 
     log("Event archiver starting")
     health = Health()
+    motion = MotionMonitor()
     last_health = 0.0
 
     if health.check_storage():
@@ -429,6 +778,9 @@ def main():
 
     while running:
         try:
+            health.check_settings()
+            motion.run(utc_now())
+
             if time.time() - last_health >= HEALTH_INTERVAL:
                 last_health = time.time()
                 health.check_cameras()
@@ -438,8 +790,10 @@ def main():
                     health.cleanup_archive()
 
             if not health.storage_down:
-                for event_id in claim_due_events(utc_now()):
-                    if free_gb() < MIN_FREE_GB:
+                track_pending(utc_now(), motion)
+
+                for event_id in claim_due_events(utc_now(), motion):
+                    if free_gb() < events.settings()["min_free_gb"]:
                         health.cleanup_archive(force=True)
 
                     if free_gb() < CRITICAL_FREE_GB:

@@ -6,8 +6,10 @@ Each Meraki motion alert is attached to an event folder on the USB drive:
         event.json
         nv13.mp4
         nm23.mp4
+        .segments/<camera>/*.ts   (copies of RAM segments while pending)
 
 The event id is the local time of the first alert, e.g. 20261109-114558.
+Clip timers and motion settings come from settings.toml next to this file.
 """
 
 from contextlib import contextmanager
@@ -20,12 +22,15 @@ import fcntl
 import json
 import os
 import re
+import tomllib
 
 STORAGE_MOUNT = Path("/mnt/camera-storage")
 ARCHIVE_ROOT = STORAGE_MOUNT / "events"
 BUFFER = Path("/run/surveillance-buffer")
 TELEGRAM_CONFIG = Path("/home/alik/surveillance/webhook/telegram_config.json")
+SETTINGS_FILE = Path(__file__).resolve().parent / "settings.toml"
 LOCAL_TZ = ZoneInfo("Europe/Prague")
+VIEWER_BASE_URL = "http://raspberry.local:8080"
 
 CAMERAS = {
     "nv13": "NV13",
@@ -42,18 +47,112 @@ MERAKI_VISION_URL = (
 )
 MERAKI_LEAD_SECONDS = 10
 
-PRE_SECONDS = 10
-POST_SECONDS = 60
 PAD_SECONDS = 3
-MAX_EVENT_SECONDS = 300
 DUPLICATE_SECONDS = 5
 SETTLE_SECONDS = 60
+MIN_CONTINUATION_SECONDS = 10
+TELEGRAM_CAPTION_LIMIT = 1024
 
 EVENT_ID_RE = re.compile(r"^\d{8}-\d{6}(-\d{1,2})?$")
+
+DEFAULT_SETTINGS = {
+    "pre_seconds": 10,
+    "post_seconds": 60,
+    "max_seconds": 15 * 60,
+    "motion_mode": "log",
+    "ignore_above_percent": 60,
+    "cameras": {
+        camera: {"changed_percent": 0.5, "pixel_delta": 25} for camera in CAMERAS
+    },
+    "retain_days": 90,
+    "min_free_gb": 20,
+}
+
+_settings = {"mtime": None, "values": DEFAULT_SETTINGS, "error": None}
 
 
 class StorageNotMounted(RuntimeError):
     pass
+
+
+def _number(table, key, default, low, high):
+    value = table.get(key, default)
+
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        raise ValueError(f"{key} must be a number")
+
+    if not low <= value <= high:
+        raise ValueError(f"{key} must be between {low} and {high}")
+
+    return value
+
+
+def _parse_settings(raw):
+    defaults = DEFAULT_SETTINGS
+    clip = raw.get("clip", {})
+    motion = raw.get("motion", {})
+    storage = raw.get("storage", {})
+    mode = motion.get("mode", defaults["motion_mode"])
+
+    if mode not in ("off", "log", "on"):
+        raise ValueError('motion mode must be "off", "log" or "on"')
+
+    cameras = {}
+
+    for camera in CAMERAS:
+        table = motion.get(camera, {})
+        base = defaults["cameras"][camera]
+        cameras[camera] = {
+            "changed_percent": _number(
+                table, "changed_percent", base["changed_percent"], 0.01, 100
+            ),
+            "pixel_delta": _number(table, "pixel_delta", base["pixel_delta"], 1, 255),
+        }
+
+    return {
+        "pre_seconds": _number(clip, "pre_seconds", defaults["pre_seconds"], 0, 120),
+        "post_seconds": _number(clip, "post_seconds", defaults["post_seconds"], 5, 600),
+        "max_seconds": 60 * _number(
+            clip, "max_minutes", defaults["max_seconds"] / 60, 1, 60
+        ),
+        "motion_mode": mode,
+        "ignore_above_percent": _number(
+            motion, "ignore_above_percent", defaults["ignore_above_percent"], 1, 100
+        ),
+        "cameras": cameras,
+        "retain_days": _number(storage, "retain_days", defaults["retain_days"], 1, 3650),
+        "min_free_gb": _number(storage, "min_free_gb", defaults["min_free_gb"], 5, 200),
+    }
+
+
+def settings():
+    """Current settings.toml values, re-read whenever the file changes.
+
+    A broken file keeps the previous values; see settings_error().
+    """
+    try:
+        mtime = SETTINGS_FILE.stat().st_mtime_ns
+    except OSError:
+        mtime = None
+
+    if mtime != _settings["mtime"]:
+        _settings["mtime"] = mtime
+
+        if mtime is None:
+            _settings.update(values=DEFAULT_SETTINGS, error=None)
+        else:
+            try:
+                values = _parse_settings(tomllib.loads(SETTINGS_FILE.read_text()))
+                _settings.update(values=values, error=None)
+            except Exception as error:
+                _settings["error"] = f"{type(error).__name__}: {error}"
+
+    return _settings["values"]
+
+
+def settings_error():
+    settings()
+    return _settings["error"]
 
 
 def utc_now():
@@ -195,22 +294,76 @@ def recent_events(around, days=1):
 
 
 def update_window(event):
+    """Clip window from the alerts, Pi motion (mode "on") and the settings.
+
+    A continuation clip (`clip_start` set) starts exactly where the previous
+    clip ended and carries that clip's last motion time in `carry_until`.
+    """
+    current = settings()
     occurred = [parse_utc(alert["occurred_at"]) for alert in event["alerts"]]
     received = [parse_utc(alert["received_at"]) for alert in event["alerts"]]
+    clip_start = parse_utc(event["clip_start"]) if event.get("clip_start") else None
 
-    first, last = min(occurred), max(occurred)
-    window_start = first - timedelta(seconds=PRE_SECONDS + PAD_SECONDS)
-    window_end = last + timedelta(seconds=POST_SECONDS + PAD_SECONDS)
-    extract_after = max(
-        window_end + timedelta(seconds=5),
-        max(received) + timedelta(seconds=SETTLE_SECONDS),
+    first = clip_start or min(occurred)
+    ends = occurred + ([clip_start] if clip_start else [])
+
+    if event.get("carry_until"):
+        ends.append(parse_utc(event["carry_until"]))
+
+    if event.get("motion_until") and current["motion_mode"] == "on":
+        ends.append(parse_utc(event["motion_until"]))
+
+    last = max(ends)
+    window_start = clip_start or first - timedelta(
+        seconds=current["pre_seconds"] + PAD_SECONDS
     )
+    wanted_end = last + timedelta(seconds=current["post_seconds"] + PAD_SECONDS)
+    window_end = min(wanted_end, window_start + timedelta(seconds=current["max_seconds"]))
+    extract_after = window_end + timedelta(seconds=5)
+
+    if received:
+        extract_after = max(
+            extract_after, max(received) + timedelta(seconds=SETTLE_SECONDS)
+        )
 
     event["first_occurred"] = iso(first)
     event["last_occurred"] = iso(last)
     event["window_start"] = iso(window_start)
     event["window_end"] = iso(window_end)
+    event["wanted_end"] = iso(wanted_end)
     event["extract_after"] = iso(extract_after)
+
+
+def needs_continuation(event):
+    """True if the clip hit max_minutes before motion + post_seconds ended."""
+    if event.get("continues_in") or not event.get("wanted_end"):
+        return False
+
+    cut = parse_utc(event["wanted_end"]) - parse_utc(event["window_end"])
+    return cut.total_seconds() > MIN_CONTINUATION_SECONDS
+
+
+def new_continuation(event):
+    """Pending follow-on clip starting where `event` ends. Call under the lock."""
+    start = parse_utc(event["window_end"])
+    child = {
+        "id": new_event_id(start),
+        "status": "pending",
+        "created_at": iso(utc_now()),
+        "alerts": [],
+        "clips": {},
+        "cameras": triggered_cameras(event),
+        "clip_start": iso(start),
+        "carry_until": event["last_occurred"],
+        "motion_until": event.get("motion_until"),
+        "parent": event["id"],
+        "root": event.get("root") or event["id"],
+        "part": event.get("part", 1) + 1,
+    }
+    update_window(child)
+    save_event(child)
+    event["continues_in"] = child["id"]
+    return child
 
 
 def new_event_id(first_occurred):
@@ -249,6 +402,8 @@ def register_alert(payload, received_at=None):
         "duplicates": 0,
     }
 
+    current = settings()
+
     with archive_lock():
         candidates = list(recent_events(occurred))
 
@@ -280,9 +435,9 @@ def register_alert(payload, received_at=None):
             span = (max(last, occurred) - min(first, occurred)).total_seconds()
 
             if (
-                before_first <= PRE_SECONDS + POST_SECONDS
-                and after_last <= POST_SECONDS
-                and span <= MAX_EVENT_SECONDS
+                before_first <= current["pre_seconds"] + current["post_seconds"]
+                and after_last <= current["post_seconds"]
+                and span <= current["max_seconds"]
             ):
                 event["alerts"].append(alert)
                 update_window(event)
@@ -312,30 +467,61 @@ def register_alert(payload, received_at=None):
         }
 
 
-def mark_notified(event_id, alert_index):
+def mark_notified(event_id, alert_index, telegram=None):
+    """`telegram` = {"kind": "photo"|"text", "message_id", "caption"} for later edits."""
     with archive_lock():
         event = load_event(event_id)
         event["alerts"][alert_index]["notified"] = True
+
+        if telegram:
+            event["alerts"][alert_index]["telegram"] = telegram
+
         save_event(event)
 
 
 def triggered_cameras(event):
     """Cameras whose own motion alert is part of the event.
 
+    A continuation clip also keeps the cameras of the clip before it.
     Falls back to all cameras if no alert could be mapped to a known camera.
     """
     involved = {alert.get("camera") for alert in event["alerts"]}
+    involved.update(event.get("cameras") or [])
     return [camera for camera in CAMERAS if camera in involved] or list(CAMERAS)
 
 
-def telegram_text(text):
-    """Plain-text Telegram message for system warnings."""
+def _telegram_call(method, fields):
     config = json.loads(TELEGRAM_CONFIG.read_text())
-    url = f"https://api.telegram.org/bot{config['bot_token']}/sendMessage"
-    body = urlencode({"chat_id": config["chat_id"], "text": text}).encode()
+    url = f"https://api.telegram.org/bot{config['bot_token']}/{method}"
+    body = urlencode({"chat_id": config["chat_id"], **fields}).encode()
 
     with urlopen(Request(url, data=body), timeout=20) as response:
         result = json.loads(response.read())
 
     if not result.get("ok"):
         raise RuntimeError("Telegram rejected the message")
+
+
+def telegram_text(text):
+    """Plain-text Telegram message for system warnings."""
+    _telegram_call("sendMessage", {"text": text})
+
+
+def telegram_append(message, lines):
+    """Rewrite a motion alert message as its original caption plus `lines` (HTML)."""
+    caption = message["caption"]
+    kept = list(lines)
+
+    while kept and len(caption + "\n" + "\n".join(kept)) > TELEGRAM_CAPTION_LIMIT:
+        kept.pop(0)
+
+    text = caption + ("\n" + "\n".join(kept) if kept else "")
+
+    if message["kind"] == "photo":
+        method, field = "editMessageCaption", "caption"
+    else:
+        method, field = "editMessageText", "text"
+
+    _telegram_call(method, {
+        "message_id": message["message_id"], field: text, "parse_mode": "HTML",
+    })

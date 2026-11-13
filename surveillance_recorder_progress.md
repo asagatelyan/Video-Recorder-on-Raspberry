@@ -1260,6 +1260,53 @@ The archiver (`archiver.py`) now treats the USB archive as a ring buffer:
 
 Tested on the Pi with synthetic events and simulated low free space. The event past retention was deleted, along with its empty year folder. The oldest finished event was deleted for space. The pending event was kept. All 33 real events were untouched. The synthetic data was removed, and the archiver was restarted and is active.
 
+## 29. Clips follow the whole motion + settings file (2026-11-13) — CODE READY, NOT YET DEPLOYED
+
+Problem: clips stopped 60 s after the last Meraki alert, because Meraki sends no further alerts while motion continues.
+
+Decision: the archiver checks the RAM segments for motion itself (option 1), copies each segment to USB as it completes, and joins them at the end. Re-analysing and appending to the saved MP4 (option 2) was rejected: an MP4 can't be appended to without rewriting it, and the RAM buffer already holds 10 min, so no time pressure exists.
+
+How it works:
+
+- **Motion check** (`MotionMonitor` in `archiver.py`): for every new completed segment, FFmpeg decodes only the first picture (`-skip_frame nokey`), scaled to 320×180 grayscale, under `nice`. It is compared with the previous segment's picture, one comparison every 3–4 s per camera. Score = percent of pixels whose brightness changed by more than `pixel_delta`, after removing the overall brightness shift. At or above `changed_percent` it counts as motion; at or above `ignore_above_percent` it counts as a lighting change (day/night switch, headlights). The Pi 5 has no H.264 hardware decoder, which is why only keyframes are decoded. The comparison takes about 3 ms on the Mac (estimated 15 ms on the Pi).
+- **Motion log**: one CSV line per analysed segment in `/mnt/camera-storage/motion-log/YYYY-MM-DD.csv` (local time, camera, changed percent, brightness shift, result `motion`/`light`/`-`), kept 14 days. It is used to tune sensitivity.
+- **Extension** (mode `on`): motion on a triggered camera sets `motion_until` in `event.json`. The clip ends `post_seconds` after the last motion, alert or Pi motion. Extraction also waits until the motion check has covered the window end.
+- **Long events**: a clip is limited to `max_minutes`. When it is cut while motion continues, a **continuation event** starts exactly at the cut. It has the fields `clip_start`, `carry_until`, `parent`, `root` and `part`, and the parent gets `continues_in`. This repeats as long as motion continues.
+- **Copy to USB while pending**: completed segments of pending events are copied to `<event>/.segments/<camera>/`. Extraction joins the USB copies and the RAM segments, then deletes `.segments`. RAM use is unchanged (the recorder still keeps 600 s), and clips can be longer than the RAM buffer. Copying is skipped below 3 GB free.
+- **Telegram "Clip ready"**: the webhook now stores the alert's Telegram `message_id`, kind and caption in the alert (`telegram`). After extraction the archiver edits that message (`editMessageCaption` or `editMessageText`) and appends `Clip ready: 4 min 20 s`. It adds `(partial)` or `Clip not saved` when relevant, and `, motion continues` if a continuation follows. Continuation clips add `Clip 2 ready: … | Local video` to the original message.
+- **Viewer**: the list shows clip length; the event page shows "Pi saw motion until …" and previous/next clip links. Meraki app links of continuation clips point at the clip start.
+
+**Settings file** `~/surveillance/archive/settings.toml` (repo: `pi/surveillance/archive/settings.toml`). Re-read automatically when changed, by the webhook, archiver and viewer. Invalid values keep the previous settings and send a Telegram warning. Every change is logged in the archiver journal.
+
+| Setting | Default | Meaning |
+|---|---|---|
+| `[clip] pre_seconds` | 10 | video before the first alert (0–120) |
+| `[clip] post_seconds` | 60 | video after the motion ends; also the "no motion" wait (5–600) |
+| `[clip] max_minutes` | 15 | longest single clip; longer motion continues in a new clip (1–60) |
+| `[motion] mode` | `"log"` | `off` = Meraki alerts only, `log` = measure and log only, `on` = extend clips |
+| `[motion] ignore_above_percent` | 60 | larger changes are treated as lighting changes |
+| `[motion.nv13]` / `[motion.nm23]` `changed_percent` | 0.5 | percent of the picture that must change; lower is more sensitive |
+| `[motion.nv13]` / `[motion.nm23]` `pixel_delta` | 25 | brightness change (0–255) that counts as a changed pixel; lower is more sensitive |
+| `[storage] retain_days` | 90 | event retention |
+| `[storage] min_free_gb` | 20 | the oldest events are deleted below this |
+
+Plan agreed with the user: run 1 day in `log` mode, tune the thresholds per camera from the motion log (day and night), then switch to `on`. The maximum clip length is 15 min.
+
+Tested locally (Python 3.13, fake archive and fake segments, FFmpeg simulated), 26 checks passed:
+
+- Settings: loading, bad file kept and reported, live changes.
+- Clip window: 10/60 s, motion extension, the cap with chained continuations, log mode not extending.
+- Motion score: brightness shift ignored, a 40×30 px object gives 2.08 %.
+- Motion monitor and CSV log; segment copy to USB and contiguous segments.
+- Telegram "Clip ready" lines.
+
+Still to do on the Pi:
+
+1. Deploy `events.py`, `archiver.py`, `viewer.py`, `settings.toml` and `webhook/app.py`.
+2. Check that the keyframe decode works on the real segments and measure its CPU cost.
+3. Restart `surveillance-archiver`, `surveillance-webhook` and `surveillance-viewer`; these need sudo, which the user will temporarily re-enable.
+4. Run an end-to-end test with a real Meraki alert.
+
 ---
 
 **End of current hand-off update.**
