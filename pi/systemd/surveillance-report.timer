@@ -1,0 +1,9 @@
+[Unit]
+Description=Motion detection report, 2026-11-14 17:00 (one-off tuning check)
+
+[Timer]
+OnCalendar=2026-11-14 17:00:00
+Persistent=true
+
+[Install]
+WantedBy=timers.target

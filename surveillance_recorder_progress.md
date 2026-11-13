@@ -1311,6 +1311,18 @@ Tested on the Pi with synthetic events and simulated low free space. The event p
   - A chain stops at 3 parts.
   - An invalid `next_parts` value is rejected.
 
+**Scheduled tuning report** (installed 2026-11-13 21:00):
+
+- `motion_report.py` (`--print` = no Telegram) summarizes the last 24 h:
+  - Per camera, day (08–16) and night (18–07) scores outside recordings: median, p95, max.
+  - Hits per hour at the current threshold, and a suggested threshold (the lowest with ≤ 2 hits per hour).
+  - Recordings: count per camera, median and longest length, how many reached max length, next parts, failed/partial.
+  - USB free space and RAM buffer use.
+  - It changes no settings. Hits outside recordings may include real motion that Meraki did not alert on.
+- `surveillance-report.service` (oneshot, user `alik`) and `surveillance-report.timer` (`OnCalendar=2026-11-14 17:00:00`, `Persistent=true`) are installed in `/etc/systemd/system/` and enabled. A test report was sent successfully at 21:00.
+- To repeat it later, edit `OnCalendar` (for example `daily` or `Sat 17:00`), then `daemon-reload`. To run it now: `sudo systemctl start surveillance-report.service`.
+- Next: the agent reads the 2026-11-14 report (or reruns it with `--print`) and proposes NV13/NV-23 thresholds. Then the user removes temporary sudo.
+
 Problem: clips stopped 60 s after the last Meraki alert, because Meraki sends no further alerts while motion continues.
 
 Decision: the archiver checks the RAM segments for motion itself (option 1), copies each segment to USB as it completes, and joins them at the end. Re-analysing and appending to the saved MP4 (option 2) was rejected: an MP4 can't be appended to without rewriting it, and the RAM buffer already holds 10 min, so no time pressure exists.

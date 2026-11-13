@@ -1,0 +1,10 @@
+[Unit]
+Description=Motion detection report to Telegram
+After=network-online.target
+RequiresMountsFor=/mnt/camera-storage
+
+[Service]
+Type=oneshot
+User=alik
+WorkingDirectory=/home/alik/surveillance/archive
+ExecStart=/usr/bin/python3 /home/alik/surveillance/archive/motion_report.py
