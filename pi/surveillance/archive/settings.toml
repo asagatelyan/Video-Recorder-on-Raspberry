@@ -15,8 +15,13 @@ pre_seconds = 10
 post_seconds = 60
 
 # Longest single clip in minutes (1-60). If motion continues, the next
-# clip starts right where this one ends.
+# part starts right where this one ends (for cameras with next_parts = true).
 max_minutes = 15
+
+# Most parts one recording can have, including the first (1-20).
+# 3 parts of 15 min = at most 45 min; then recording stops until the
+# next Meraki alert.
+max_parts = 3
 
 
 [motion]
@@ -35,15 +40,20 @@ ignore_above_percent = 60
 #                     as motion (0.01-100). Lower = more sensitive.
 #   pixel_delta     - how much a pixel's brightness (0-255) must change
 #                     to count as changed (1-255). Lower = more sensitive.
+#   next_parts      - true: continue with a next part after max_minutes
+#                     (up to max_parts); false: stop at max_minutes.
+# changed_percent = 100 turns Pi motion off for a camera; its clips then
+# follow the Meraki alerts only.
 [motion.nv13]
 changed_percent = 0.3
 pixel_delta = 25
+next_parts = true
 
 [motion.nm23]
-# 100 = Pi motion off for this camera (too noisy at night, 2026-11-13);
-# its clips follow the Meraki alerts only.
-changed_percent = 100
+# Noisy at night (empty scene up to ~4 %, a person 2-5 %), 2026-11-13.
+changed_percent = 3
 pixel_delta = 25
+next_parts = false
 
 
 [storage]

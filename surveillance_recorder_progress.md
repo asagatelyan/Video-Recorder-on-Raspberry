@@ -1295,6 +1295,22 @@ Tested on the Pi with synthetic events and simulated low free space. The event p
 - Previous file: `settings.toml.bak` on the Pi.
 - Temporary passwordless sudo stays on until NV-23 is sorted out (user's choice).
 
+**2026-11-13 20:57: NV-23 included, recordings limited to 3 parts.** Deployed; backup `backup-20261113-205653`.
+
+- New settings:
+  - `[clip] max_parts = 3`: most parts per recording, including the first. 3 × 15 min = 45 min; then recording stops until the next Meraki alert.
+  - Per camera `next_parts = true/false`: whether a camera continues with a next part after `max_minutes`.
+- `events.continuing_cameras()` decides which cameras go into the next part. A next part is made only if the part number is below `max_parts` and at least one camera of the event has `next_parts = true`.
+- The Telegram line gets ", stopped at the maximum length" when a clip was cut at the limit without a next part.
+- Live values:
+  - NV13: `changed_percent = 0.3`, `next_parts = true`.
+  - NV-23: `changed_percent = 3`, `next_parts = false`. Its night noise crosses 3% about once every 1.4 min, so NV-23 recordings will often run to 15 min at night; the user accepted this.
+- Tested locally with 8 checks:
+  - An NV-23-only event stops at 15 min with the "stopped" line.
+  - A both-camera event continues with NV13 only.
+  - A chain stops at 3 parts.
+  - An invalid `next_parts` value is rejected.
+
 Problem: clips stopped 60 s after the last Meraki alert, because Meraki sends no further alerts while motion continues.
 
 Decision: the archiver checks the RAM segments for motion itself (option 1), copies each segment to USB as it completes, and joins them at the end. Re-analysing and appending to the saved MP4 (option 2) was rejected: an MP4 can't be appended to without rewriting it, and the RAM buffer already holds 10 min, so no time pressure exists.

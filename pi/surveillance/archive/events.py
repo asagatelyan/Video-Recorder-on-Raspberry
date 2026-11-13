@@ -59,10 +59,12 @@ DEFAULT_SETTINGS = {
     "pre_seconds": 10,
     "post_seconds": 60,
     "max_seconds": 15 * 60,
+    "max_parts": 3,
     "motion_mode": "log",
     "ignore_above_percent": 60,
     "cameras": {
-        camera: {"changed_percent": 0.5, "pixel_delta": 25} for camera in CAMERAS
+        camera: {"changed_percent": 0.5, "pixel_delta": 25, "next_parts": True}
+        for camera in CAMERAS
     },
     "retain_days": 90,
     "min_free_gb": 20,
@@ -107,7 +109,11 @@ def _parse_settings(raw):
                 table, "changed_percent", base["changed_percent"], 0.01, 100
             ),
             "pixel_delta": _number(table, "pixel_delta", base["pixel_delta"], 1, 255),
+            "next_parts": table.get("next_parts", base["next_parts"]),
         }
+
+        if not isinstance(cameras[camera]["next_parts"], bool):
+            raise ValueError("next_parts must be true or false")
 
     return {
         "pre_seconds": _number(clip, "pre_seconds", defaults["pre_seconds"], 0, 120),
@@ -115,6 +121,7 @@ def _parse_settings(raw):
         "max_seconds": 60 * _number(
             clip, "max_minutes", defaults["max_seconds"] / 60, 1, 60
         ),
+        "max_parts": int(_number(clip, "max_parts", defaults["max_parts"], 1, 20)),
         "motion_mode": mode,
         "ignore_above_percent": _number(
             motion, "ignore_above_percent", defaults["ignore_above_percent"], 1, 100
@@ -334,9 +341,19 @@ def update_window(event):
     event["extract_after"] = iso(extract_after)
 
 
+def continuing_cameras(event):
+    """Cameras of `event` that may record a next part (next_parts = true)."""
+    cameras = settings()["cameras"]
+    return [camera for camera in triggered_cameras(event) if cameras[camera]["next_parts"]]
+
+
 def needs_continuation(event):
-    """True if the clip hit max_minutes before motion + post_seconds ended."""
+    """True if the clip hit max_minutes before motion + post_seconds ended,
+    max_parts is not reached and a camera of the event allows next parts."""
     if event.get("continues_in") or not event.get("wanted_end"):
+        return False
+
+    if event.get("part", 1) >= settings()["max_parts"] or not continuing_cameras(event):
         return False
 
     cut = parse_utc(event["wanted_end"]) - parse_utc(event["window_end"])
@@ -352,7 +369,7 @@ def new_continuation(event):
         "created_at": iso(utc_now()),
         "alerts": [],
         "clips": {},
-        "cameras": triggered_cameras(event),
+        "cameras": continuing_cameras(event),
         "clip_start": iso(start),
         "carry_until": event["last_occurred"],
         "motion_until": event.get("motion_until"),

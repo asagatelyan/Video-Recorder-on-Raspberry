@@ -521,6 +521,10 @@ def clip_line(event):
 
     if event.get("continues_in"):
         line += ", motion continues"
+    elif event.get("wanted_end") and (
+        parse_utc(event["wanted_end"]) - parse_utc(event["window_end"])
+    ).total_seconds() > events.MIN_CONTINUATION_SECONDS:
+        line += ", stopped at the maximum length"
 
     if part > 1:
         url = html.escape(f"{VIEWER_BASE_URL}/e/{event['id']}")
@@ -611,7 +615,8 @@ class Health:
             self.settings_seen = current
             log(
                 f"settings: before {current['pre_seconds']}s, after "
-                f"{current['post_seconds']}s, max {current['max_seconds'] / 60:g} min, "
+                f"{current['post_seconds']}s, max {current['max_seconds'] / 60:g} min "
+                f"x {current['max_parts']} parts, "
                 f"motion {current['motion_mode']}, cameras {current['cameras']}"
             )
 
