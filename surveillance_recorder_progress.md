@@ -1260,7 +1260,19 @@ The archiver (`archiver.py`) now treats the USB archive as a ring buffer:
 
 Tested on the Pi with synthetic events and simulated low free space. The event past retention was deleted, along with its empty year folder. The oldest finished event was deleted for space. The pending event was kept. All 33 real events were untouched. The synthetic data was removed, and the archiver was restarted and is active.
 
-## 29. Clips follow the whole motion + settings file (2026-11-13) — CODE READY, NOT YET DEPLOYED
+## 29. Clips follow the whole motion + settings file (2026-11-13) — DEPLOYED in `log` mode
+
+**Deployed 2026-11-13 20:33** with `pi/deploy.sh`. Backup: `~/surveillance/backup-20261113-203257` (roll back with `pi/rollback.sh backup-20261113-203257`).
+
+- All five services are active, webhook `/health` returns 200 and viewer `/login` returns 200.
+- The first run could not write the motion log, because `/mnt/camera-storage` is owned by root. `motion-log/` was created with owner `alik` (now part of `deploy.sh`), and write failures are now logged once.
+- Measured on the Pi:
+  - Keyframe decode: NV13 about 0.32 s per segment (every 2.93 s), NV-23 about 0.16 s (every 4 s).
+  - Comparison: 8 ms.
+  - Archiver including FFmpeg: about 20% of one core (about 5% of the Pi); load average 0.5.
+- First night-time results with the default `changed_percent = 0.5`, no one moving:
+  - NV-23 flagged 109 of 158 checks as "motion" (noise of 0.4–1.6%), so its threshold must go up before `mode = "on"`.
+  - NV13 showed 0.00% on 149 checks; its sensitivity still needs confirming with a real walk past.
 
 Problem: clips stopped 60 s after the last Meraki alert, because Meraki sends no further alerts while motion continues.
 
