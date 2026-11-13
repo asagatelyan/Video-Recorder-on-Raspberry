@@ -1274,6 +1274,20 @@ Tested on the Pi with synthetic events and simulated low free space. The event p
   - NV-23 flagged 109 of 158 checks as "motion" (noise of 0.4–1.6%), so its threshold must go up before `mode = "on"`.
   - NV13 showed 0.00% on 149 checks; its sensitivity still needs confirming with a real walk past.
 
+**Walk test 2026-11-13 20:40–20:43 (night)**:
+
+- **Telegram "Clip ready" works.** Event `20261113-204002` (both cameras) got "Clip ready: 1 min 41 s" on messages 2717 and 2718, and event `20261113-204121` (NV13) got "Clip ready: 1 min 17 s". There were no edit errors.
+- **NV13 separates motion cleanly.**
+  - Empty scene (20:30–20:39): 195 checks, every one 0.00%.
+  - Walking (20:40:27–20:43:10): median 1.4%, up to 65%. Single checks dip to 0.15–0.5% when the person stands still.
+  - `changed_percent` was set to **0.3** (live reload confirmed in the journal, no restart). Since the clip continues for 60 s after the last hit, an occasional low check doesn't end it.
+  - With `mode = "on"`, the walk would have been one continuous clip instead of the two that Meraki's alerts produced.
+- **NV-23 does not separate motion yet (night).**
+  - Empty scene: median 0.61%, p95 2.14%, max 4.21%.
+  - The user's short pass (about 20:40:07–20:40:16, one Meraki alert): 1.7–4.6%.
+  - Raising the threshold would miss people. Likely causes are moving vegetation, IR noise or flicker in part of the image.
+  - Next: check daytime data. If it's still noisy, options are an exclusion mask for the noisy area, or turning Pi motion off for NV-23 (`changed_percent = 100`) so its clips follow Meraki alerts only.
+
 Problem: clips stopped 60 s after the last Meraki alert, because Meraki sends no further alerts while motion continues.
 
 Decision: the archiver checks the RAM segments for motion itself (option 1), copies each segment to USB as it completes, and joins them at the end. Re-analysing and appending to the saved MP4 (option 2) was rejected: an MP4 can't be appended to without rewriting it, and the RAM buffer already holds 10 min, so no time pressure exists.

@@ -36,7 +36,7 @@ ignore_above_percent = 60
 #   pixel_delta     - how much a pixel's brightness (0-255) must change
 #                     to count as changed (1-255). Lower = more sensitive.
 [motion.nv13]
-changed_percent = 0.5
+changed_percent = 0.3
 pixel_delta = 25
 
 [motion.nm23]
