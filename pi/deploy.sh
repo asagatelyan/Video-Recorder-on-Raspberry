@@ -67,6 +67,7 @@ step "5/6 Install and restart ${SERVICES[*]}"
   cp archive/events.py archive/archiver.py archive/viewer.py archive/check_motion.py ~/surveillance/archive/
   if [ -f ~/surveillance/archive/settings.toml ]; then echo 'settings.toml exists on the Pi, kept as is'; else cp archive/settings.toml ~/surveillance/archive/; echo 'settings.toml installed'; fi
   cp webhook/app.py ~/surveillance/webhook/
+  sudo install -d -o alik -g alik -m 755 /mnt/camera-storage/motion-log
   sudo systemctl restart ${SERVICES[*]}
   rm -rf $STAGE"
 

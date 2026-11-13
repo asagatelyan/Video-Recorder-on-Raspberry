@@ -275,8 +275,13 @@ def write_motion_log(start, camera, changed, shift, lighting, moving):
             handle.write(
                 f"{local_text(start)},{camera},{changed:.2f},{shift:.1f},{result}\n"
             )
+
+        write_motion_log.failing = False
     except OSError as error:
-        log(f"motion log write failed: {error}")
+        if not getattr(write_motion_log, "failing", False):
+            log(f"motion log write failed: {error}")
+
+        write_motion_log.failing = True
 
 
 def extract_camera(camera, window_start, window_end, folder):
