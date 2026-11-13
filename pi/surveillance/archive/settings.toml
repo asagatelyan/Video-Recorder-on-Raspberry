@@ -24,7 +24,7 @@ max_minutes = 15
 #   "off" - clips follow the Meraki alerts only
 #   "log" - the Pi measures motion and logs it, but does not extend clips
 #   "on"  - clips are extended while the Pi sees motion
-mode = "log"
+mode = "on"
 
 # A change over this percent of the picture is treated as a lighting
 # change (day/night switch, headlights), not as motion (1-100).
@@ -40,7 +40,9 @@ changed_percent = 0.3
 pixel_delta = 25
 
 [motion.nm23]
-changed_percent = 0.5
+# 100 = Pi motion off for this camera (too noisy at night, 2026-11-13);
+# its clips follow the Meraki alerts only.
+changed_percent = 100
 pixel_delta = 25
 
 

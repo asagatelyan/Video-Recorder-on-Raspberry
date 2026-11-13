@@ -1288,6 +1288,13 @@ Tested on the Pi with synthetic events and simulated low free space. The event p
   - Raising the threshold would miss people. Likely causes are moving vegetation, IR noise or flicker in part of the image.
   - Next: check daytime data. If it's still noisy, options are an exclusion mask for the noisy area, or turning Pi motion off for NV-23 (`changed_percent = 100`) so its clips follow Meraki alerts only.
 
+**2026-11-13 20:47: `mode = "on"`**, decided by the user:
+
+- NV13 uses `changed_percent = 0.3`.
+- NV-23 is excluded with `changed_percent = 100` (its clips follow Meraki alerts only, as before). It is still measured and logged, so daytime data can be checked.
+- Previous file: `settings.toml.bak` on the Pi.
+- Temporary passwordless sudo stays on until NV-23 is sorted out (user's choice).
+
 Problem: clips stopped 60 s after the last Meraki alert, because Meraki sends no further alerts while motion continues.
 
 Decision: the archiver checks the RAM segments for motion itself (option 1), copies each segment to USB as it completes, and joins them at the end. Re-analysing and appending to the saved MP4 (option 2) was rejected: an MP4 can't be appended to without rewriting it, and the RAM buffer already holds 10 min, so no time pressure exists.
