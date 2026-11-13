@@ -1300,12 +1300,33 @@ Tested locally (Python 3.13, fake archive and fake segments, FFmpeg simulated), 
 - Motion monitor and CSV log; segment copy to USB and contiguous segments.
 - Telegram "Clip ready" lines.
 
-Still to do on the Pi:
+### Deployment runbook (prepared 2026-11-13; the Pi was not reachable, user away)
 
-1. Deploy `events.py`, `archiver.py`, `viewer.py`, `settings.toml` and `webhook/app.py`.
-2. Check that the keyframe decode works on the real segments and measure its CPU cost.
-3. Restart `surveillance-archiver`, `surveillance-webhook` and `surveillance-viewer`; these need sudo, which the user will temporarily re-enable.
-4. Run an end-to-end test with a real Meraki alert.
+Tools in the repo:
+
+- `pi/deploy.sh`: runs from the Mac. It does everything; `--check` stops after the first three steps and changes nothing.
+  1. Preflight: SSH, passwordless sudo, `tomllib` in both Pythons, disk space, services.
+  2. Copies the files to `/tmp/deploy-<stamp>` on the Pi and compiles them.
+  3. Runs `check_motion.py` on the real RAM segments; it aborts if keyframe decoding fails.
+  4. Backs up the live files to `~/surveillance/backup-<stamp>/`.
+  5. Installs the files. An existing `settings.toml` is never overwritten.
+  6. Restarts the archiver, webhook and viewer, then verifies: services, `/health`, `/login`, journal and motion log.
+- `pi/rollback.sh backup-<stamp>`: restores the backup and restarts the three services.
+- `pi/surveillance/archive/check_motion.py`: run on the Pi to see the decode time and the change between consecutive segments per camera. It helps choose `changed_percent` and changes nothing.
+
+Steps when the Pi is reachable at home:
+
+1. The user re-enables temporary sudo on the Pi:
+   `echo 'alik ALL=(ALL) NOPASSWD: ALL' | sudo tee /etc/sudoers.d/90-alik-agent >/dev/null && sudo chmod 440 /etc/sudoers.d/90-alik-agent && sudo visudo -c`
+2. The agent runs `pi/deploy.sh --check`, then `pi/deploy.sh`.
+3. Real Meraki alert test. Check:
+   - The Telegram alert arrives.
+   - About 70 s after the motion ends, the same message gains a "Clip ready" line.
+   - The viewer shows the clip length.
+   - The motion log CSV grows.
+4. After about a day in `log` mode, tune `changed_percent` and `pixel_delta` per camera from `/mnt/camera-storage/motion-log/*.csv`, separately for day and night, then set `mode = "on"`.
+5. Test a long walk-around (over 2 min) to confirm the clip follows the motion, then one longer than `max_minutes` (or temporarily set `max_minutes = 2`) to confirm the continuation clip.
+6. The user removes sudo again: `sudo rm /etc/sudoers.d/90-alik-agent`.
 
 ---
 
