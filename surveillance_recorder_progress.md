@@ -1323,6 +1323,34 @@ Tested on the Pi with synthetic events and simulated low free space. The event p
 - To repeat it later, edit `OnCalendar` (for example `daily` or `Sat 17:00`), then `daemon-reload`. To run it now: `sudo systemctl start surveillance-report.service`.
 - Next: the agent reads the 2026-11-14 report (or reruns it with `--print`) and proposes NV13/NV-23 thresholds. Then the user removes temporary sudo.
 
+**Tuning 2026-11-15**, from 42 h of motion log (13.11 20:32 – 15.11 15:00) and 99 recordings since motion mode was turned on:
+
+Hits per hour outside recordings ("single" = isolated check, likely noise; clustered = real or persistent motion):
+
+| Camera, period | 0.3 % | 1 % | 3 % | 4 % | 5 % |
+|---|---|---|---|---|---|
+| NV13 day (08–16) | 4.6 (0.4 single) | 0.9 | 0.2 | 0.2 | 0.2 |
+| NV13 night (18–07) | 1.7 (0.6 single) | 0.5 | 0.2 | 0.2 | 0.1 |
+| NV-23 day | 127 (11 single) | 48 | 2.7 | 1.1 | 0.2 |
+| NV-23 night | 83 (7 single) | 19 | 2.4 | 1.6 | 1.4 |
+
+- **NV13 keeps 0.3 %.** The picture is clean, and its hits are almost all clustered, meaning real motion.
+- **NV-23 goes from 3 % to 4 %.** The picture is busy day and night: clustered hits mean persistent movement such as plants or shadows, not sensor noise. A person at night reached 2.9–4.6 %, so going higher would miss people. The deploy test at 15:08 showed 2.0–4.4 % with nobody there.
+- Recording lengths since mode on: 49 under 2 min, 33 of 2–5 min, 9 of 5–10 min, 5 of 10–15 min, 3 at the 15-min cap (all NV-23).
+- **Telegram retries added** after 4 "Connection reset by peer" failures of the "clip is ready" edit:
+  - `events._telegram_call` makes 3 attempts with 5 s / 10 s waits. A timed-out send is not retried, to avoid duplicate messages; edits are retried even after a timeout. HTTP errors are not retried.
+  - The webhook's `telegram_request` makes 2 attempts with a 3 s wait. A timeout is not retried.
+  - Tested locally with simulated errors (5 checks).
+- Deployed 15:08; backup `backup-20261115-150824`; `settings.toml.bak` holds the previous settings.
+
+**Late Meraki webhooks (open issue):**
+
+- 295 alerts; delay from `occurredAt` to receipt: median 80 s, p90 126 s, p95 535 s, max 1214 s.
+- 14 alerts arrived more than 600 s late, mostly one incident on 14.11 at 20:36–20:43, when delays were 1000–1214 s.
+- Those footage windows had already left the 600 s RAM buffer, which gave 3 partial events and 1 failed (`20261114-203756`, footage missing).
+- The buffer currently uses about 150 MB per 600 s in daytime. `/run` is 1.6 GB (18 % used); `/dev/shm` is 4 GB (empty); 6.9 GB RAM is available.
+- Fix option, not done yet: move the buffer to a larger tmpfs and raise `RETENTION` to about 25 min.
+
 Problem: clips stopped 60 s after the last Meraki alert, because Meraki sends no further alerts while motion continues.
 
 Decision: the archiver checks the RAM segments for motion itself (option 1), copies each segment to USB as it completes, and joins them at the end. Re-analysing and appending to the saved MP4 (option 2) was rejected: an MP4 can't be appended to without rewriting it, and the RAM buffer already holds 10 min, so no time pressure exists.
