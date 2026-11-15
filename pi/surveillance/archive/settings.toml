@@ -45,13 +45,17 @@ ignore_above_percent = 60
 # changed_percent = 100 turns Pi motion off for a camera; its clips then
 # follow the Meraki alerts only.
 [motion.nv13]
+# Clean picture: hits outside recordings are almost all real motion
+# (random single hits < 0.6/hour). Confirmed 2026-11-15 from 42 h of data.
 changed_percent = 0.3
 pixel_delta = 25
 next_parts = true
 
 [motion.nm23]
-# Noisy at night (empty scene up to ~4 %, a person 2-5 %), 2026-11-13.
-changed_percent = 3
+# Busy picture day and night (plants/shadows): at 3 % about 2.5 hits/hour
+# outside recordings, at 4 % 1.1 (day) and 1.6 (night). A person at night
+# reached 2.9-4.6 %. Tuned 2026-11-15 from 42 h of data.
+changed_percent = 4
 pixel_delta = 25
 next_parts = false
 

@@ -1,5 +1,6 @@
 from flask import Flask, request, jsonify
 from pathlib import Path
+from urllib.error import HTTPError, URLError
 from urllib.request import Request, urlopen
 from urllib.parse import urlsplit
 import html
@@ -7,6 +8,7 @@ import json
 import hmac
 import secrets
 import sys
+import time
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "archive"))
 
@@ -57,8 +59,19 @@ def telegram_request(method, fields, photo=None):
         headers={"Content-Type": f"multipart/form-data; boundary={boundary}"}
     )
 
-    with urlopen(req, timeout=30) as response:
-        result = json.loads(response.read())
+    for attempt in range(2):
+        try:
+            with urlopen(req, timeout=30) as response:
+                result = json.loads(response.read())
+            break
+        except HTTPError:
+            raise
+        except (URLError, ConnectionError) as error:
+            if attempt == 1 or events.is_timeout(error):
+                raise
+
+            print(f"Telegram {method} retry after {type(error).__name__}")
+            time.sleep(3)
 
     if not result.get("ok"):
         raise RuntimeError("Telegram rejected the message")

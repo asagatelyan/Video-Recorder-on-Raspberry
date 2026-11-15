@@ -15,6 +15,7 @@ Clip timers and motion settings come from settings.toml next to this file.
 from contextlib import contextmanager
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
+from urllib.error import HTTPError, URLError
 from urllib.parse import urlencode, urlsplit, urlunsplit
 from urllib.request import Request, urlopen
 from zoneinfo import ZoneInfo
@@ -22,6 +23,7 @@ import fcntl
 import json
 import os
 import re
+import time
 import tomllib
 
 STORAGE_MOUNT = Path("/mnt/camera-storage")
@@ -52,6 +54,8 @@ DUPLICATE_SECONDS = 5
 SETTLE_SECONDS = 60
 MIN_CONTINUATION_SECONDS = 10
 TELEGRAM_CAPTION_LIMIT = 1024
+TELEGRAM_ATTEMPTS = 3
+TELEGRAM_RETRY_SECONDS = 5
 
 EVENT_ID_RE = re.compile(r"^\d{8}-\d{6}(-\d{1,2})?$")
 
@@ -507,13 +511,29 @@ def triggered_cameras(event):
     return [camera for camera in CAMERAS if camera in involved] or list(CAMERAS)
 
 
-def _telegram_call(method, fields):
+def is_timeout(error):
+    return isinstance(getattr(error, "reason", error), TimeoutError)
+
+
+def _telegram_call(method, fields, idempotent=False):
+    """Retries network errors; a timed-out send is not retried, because the
+    message may have been delivered already (edits are safe to repeat)."""
     config = json.loads(TELEGRAM_CONFIG.read_text())
     url = f"https://api.telegram.org/bot{config['bot_token']}/{method}"
     body = urlencode({"chat_id": config["chat_id"], **fields}).encode()
 
-    with urlopen(Request(url, data=body), timeout=20) as response:
-        result = json.loads(response.read())
+    for attempt in range(TELEGRAM_ATTEMPTS):
+        try:
+            with urlopen(Request(url, data=body), timeout=20) as response:
+                result = json.loads(response.read())
+            break
+        except HTTPError:
+            raise
+        except (URLError, ConnectionError, TimeoutError) as error:
+            if attempt + 1 == TELEGRAM_ATTEMPTS or (is_timeout(error) and not idempotent):
+                raise
+
+            time.sleep(TELEGRAM_RETRY_SECONDS * (attempt + 1))
 
     if not result.get("ok"):
         raise RuntimeError("Telegram rejected the message")
@@ -541,4 +561,4 @@ def telegram_append(message, lines):
 
     _telegram_call(method, {
         "message_id": message["message_id"], field: text, "parse_mode": "HTML",
-    })
+    }, idempotent=True)
