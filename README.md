@@ -7,6 +7,29 @@ snapshot and links to the video.
 
 Nothing is recorded to disk continuously. Only event clips are written to USB.
 
+## Why I built this
+
+I wanted a simple video surveillance setup with Meraki cameras and a
+Raspberry Pi that keeps the video on a USB drive attached to the Pi, instead
+of the cameras' built-in storage or Meraki cloud storage.
+
+- **The cameras do the motion detection.** Meraki's built-in motion detection
+  triggers the recordings, so the Pi doesn't have to analyse full video all
+  the time.
+- **Video streams straight from the cameras to the Pi over RTSP.** The Pi
+  copies the streams as they are, without re-encoding, which uses very little
+  CPU.
+- **Telegram notifications.** Each motion alert sends the camera's snapshot to
+  a Telegram chat, with links to the video.
+- **Continuous recording to RAM, not flash.** Both streams are recorded all the
+  time to a RAM disk that holds the last 10 minutes. Video is written to the
+  USB flash drive only after the Meraki Dashboard sends a motion alert, which
+  saves the drive's limited write cycles.
+- **Local motion detection to find the end of the motion.** The Meraki
+  Dashboard sends no "motion ended" alert. So the Pi compares keyframes from
+  the recorded stream itself, and the clip keeps going until there has been no
+  motion for 60 seconds.
+
 ## How it works
 
 ```mermaid
